@@ -13,8 +13,8 @@ jobs:
     steps:
       - name: Ping Render Backend
         env:
-          RENDER_URL: ${{ vars.RENDER_WHATSAPP_URL }}
+          RENDER_URL: ${{ vars.https://printmart-0joj.onrender.com }}
         run: |
-          TARGET="${RENDER_URL:-https://site-name.com/}"
+          TARGET="${RENDER_URL:-https://printmart-0joj.onrender.com}"
           curl -s -o /dev/null -w "%{http_code}" "$TARGET"
           echo "Render successfully pinged!"

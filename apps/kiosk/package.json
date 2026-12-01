@@ -1,6 +1,8 @@
 {
   "name": "@printmart/kiosk",
   "version": "1.0.0",
+  "description": "PrintMart Kiosk Terminal with Windows Print Spooler Integration",
+  "author": "PrintMart",
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {
@@ -9,9 +11,33 @@
     "dev:electron": "node launch.js",
     "electron": "node launch.js",
     "build:ui": "node build-ui.js",
-    "build:electron": "tsc -p tsconfig.electron.json",
-    "build": "node build-ui.js && tsc -p tsconfig.electron.json",
-    "package": "electron-builder --win"
+    "build:electron": "tsc -p tsconfig.electron.json && node -e \"const fs=require('fs');fs.mkdirSync('dist-electron/hardware',{recursive:true});fs.copyFileSync('electron/hardware/spooler.ps1','dist-electron/hardware/spooler.ps1');\"",
+    "build": "node build-ui.js && tsc -p tsconfig.electron.json && node -e \"const fs=require('fs');fs.mkdirSync('dist-electron/hardware',{recursive:true});fs.copyFileSync('electron/hardware/spooler.ps1','dist-electron/hardware/spooler.ps1');\"",
+    "package": "node package-electron.js"
+  },
+  "build": {
+    "appId": "com.printmart.kiosk",
+    "productName": "PrintMart Kiosk",
+    "electronVersion": "34.5.8",
+    "electronDist": "../../node_modules/electron/dist",
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "asarUnpack": [
+      "dist-electron/hardware/spooler.ps1"
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ]
+    }
   },
   "dependencies": {
     "@heroui/react": "^3.2.7",

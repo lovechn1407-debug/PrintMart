@@ -40,19 +40,20 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const jobId = searchParams.get("jobId");
     const machineId = searchParams.get("machineId");
+    const requestedDocumentId = searchParams.get("documentId");
 
     if (!jobId || !machineId) {
       return NextResponse.json({ error: "Missing jobId or machineId" }, { status: 400 });
     }
 
-    // 1. Verify Job belongs to this machine and is paid
+    // 1. Verify Job belongs to this machine (or is UNIVERSAL) and is paid
     const jobSnap = await adminDb.ref(`printJobs/${jobId}`).get();
     if (!jobSnap.exists()) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
 
     const job = jobSnap.val();
-    if (job.machineId !== machineId) {
+    if (job.machineId && job.machineId !== "UNIVERSAL" && job.machineId !== machineId) {
       return NextResponse.json({ error: "Job machine assignment mismatch" }, { status: 403 });
     }
 
@@ -60,8 +61,23 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Job payment not confirmed" }, { status: 402 });
     }
 
+    // Resolve target document ID (supports multi-document bundles via ?documentId=...)
+    let targetDocumentId = job.documentId;
+    if (requestedDocumentId) {
+      const validIds = new Set<string>([job.documentId]);
+      if (Array.isArray(job.documents)) {
+        for (const d of job.documents) {
+          if (d?.documentId) validIds.add(d.documentId);
+        }
+      }
+      if (!validIds.has(requestedDocumentId)) {
+        return NextResponse.json({ error: "Requested document is not part of this print job" }, { status: 403 });
+      }
+      targetDocumentId = requestedDocumentId;
+    }
+
     // 2. Fetch Document metadata
-    const docSnap = await adminDb.ref(`documents/${job.documentId}`).get();
+    const docSnap = await adminDb.ref(`documents/${targetDocumentId}`).get();
     if (!docSnap.exists()) {
       return NextResponse.json({ error: "Document metadata not found" }, { status: 404 });
     }
@@ -72,20 +88,21 @@ export async function GET(req: NextRequest) {
     }
 
     // 3. Try reading from local /tmp cache first
-    let buffer = tryReadFromCache(job.documentId);
+    let buffer = tryReadFromCache(targetDocumentId);
 
     // 4. If not cached, download and reassemble from Telegram (handles chunks automatically)
     if (!buffer) {
       buffer = await downloadTelegramDocument(doc);
-      trySaveToCache(job.documentId, buffer);
+      trySaveToCache(targetDocumentId, buffer);
     }
 
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
       headers: {
         "Content-Type": doc.mimeType || "application/pdf",
-        "Content-Disposition": `attachment; filename="${encodeURIComponent(doc.originalFilename)}"`,
-        "X-Document-Sha256": doc.sha256,
+        "Content-Disposition": `attachment; filename="${encodeURIComponent(doc.originalFilename || "document.pdf")}"`,
+        "X-Original-Filename": doc.originalFilename || "document.pdf",
+        "X-Document-Sha256": doc.sha256 || "",
         "X-Page-Count": String(doc.pageCount || 1),
       },
     });

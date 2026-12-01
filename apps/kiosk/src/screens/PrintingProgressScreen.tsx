@@ -1,15 +1,23 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Printer, CheckCircle2, FileText, ArrowDown, Sparkles, Check } from "lucide-react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
+import { Printer, FileText, ArrowDown, Check, AlertCircle, RotateCw, ArrowLeft } from "lucide-react";
 
 interface PrintingProgressScreenProps {
   jobDetails: {
     jobId: string;
+    documentId?: string;
     documentName?: string;
+    documents?: Array<{
+      documentId: string;
+      documentName: string;
+      pageCount: number;
+    }>;
     configuration: {
       colorMode: string;
       simplexDuplex: string;
+      paperSize?: string;
+      pageRange?: string;
       totalPagesToPrint: number;
       copies: number;
     };
@@ -24,48 +32,89 @@ export function PrintingProgressScreen({
   onComplete,
 }: PrintingProgressScreenProps) {
   const [pagesPrinted, setPagesPrinted] = useState<number>(0);
-  const totalPages =
-    (jobDetails.configuration?.totalPagesToPrint || 5) *
-    (jobDetails.configuration?.copies || 1);
-  const [isCompleted, setIsCompleted] = useState<boolean>(false);
+  const [totalPages, setTotalPages] = useState<number>(
+    Math.max(1, jobDetails.configuration?.totalPagesToPrint || 1)
+  );
+  const [statusPhase, setStatusPhase] = useState<"STREAMING" | "SPOOLING" | "PRINTING" | "COMPLETED" | "ERROR">("STREAMING");
+  const [currentDocName, setCurrentDocName] = useState<string>(jobDetails.documentName || "Document");
+  const [spoolerJobId, setSpoolerJobId] = useState<number | null>(null);
+  const [printerName, setPrinterName] = useState<string>("");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const startedRef = useRef<boolean>(false);
+
+  const runRealPrint = useCallback(async () => {
+    const kioskApi = (window as any).kioskApi;
+    setErrorMessage(null);
+    setPagesPrinted(0);
+    setStatusPhase("STREAMING");
+
+    if (!kioskApi?.printJob) {
+      setStatusPhase("ERROR");
+      setErrorMessage("Windows Print Spooler is only available in the PrintMart Electron Kiosk Desktop App.");
+      return;
+    }
+
+    try {
+      const res = await kioskApi.printJob(jobDetails.jobId, {
+        ...jobDetails.configuration,
+        documentId: jobDetails.documentId,
+        documentName: jobDetails.documentName,
+        documents: jobDetails.documents,
+      });
+
+      if (res && res.success) {
+        if (res.spoolerJobId) setSpoolerJobId(res.spoolerJobId);
+        if (res.printerName) setPrinterName(res.printerName);
+        if (res.totalPages) setTotalPages(res.totalPages);
+        setPagesPrinted(res.totalPages || totalPages);
+        setStatusPhase("COMPLETED");
+        setTimeout(() => onComplete(), 3500);
+      } else {
+        setStatusPhase("ERROR");
+        setErrorMessage(res?.error || "Failed to send document to Windows Print Spooler.");
+      }
+    } catch (err: any) {
+      setStatusPhase("ERROR");
+      setErrorMessage(err.message || "Unexpected spooler error.");
+    }
+  }, [jobDetails, onComplete, totalPages]);
 
   useEffect(() => {
     const kioskApi = (window as any).kioskApi;
+    let unsub = () => {};
 
-    // Issue native print command to Electron main process if available
-    if (kioskApi?.printJob) {
-      kioskApi.printJob(jobDetails.jobId, jobDetails.configuration).then((res: any) => {
-        if (res.success) {
-          setIsCompleted(true);
-          setTimeout(() => onComplete(), 3500);
-        }
+    if (kioskApi?.onPrintProgress) {
+      unsub = kioskApi.onPrintProgress((data: any) => {
+        if (data.jobId !== jobDetails.jobId) return;
+        if (typeof data.printedPages === "number") setPagesPrinted(data.printedPages);
+        if (typeof data.totalPages === "number" && data.totalPages > 0) setTotalPages(data.totalPages);
+        if (data.currentDocument) setCurrentDocName(data.currentDocument);
+        if (data.spoolerJobId) setSpoolerJobId(data.spoolerJobId);
+        if (data.status === "DOWNLOADING") setStatusPhase("STREAMING");
+        else if (data.status === "SPOOLING") setStatusPhase("SPOOLING");
+        else if (data.status === "PRINTING") setStatusPhase("PRINTING");
+        else if (data.status === "COMPLETED") setStatusPhase("COMPLETED");
       });
-
-      const unsub = kioskApi.onPrintProgress((data: any) => {
-        if (data.jobId === jobDetails.jobId) {
-          setPagesPrinted(data.printedPages);
-        }
-      });
-
-      return () => unsub();
-    } else {
-      // Browser fallback simulation
-      let current = 0;
-      const interval = setInterval(() => {
-        current += 1;
-        setPagesPrinted(current);
-        if (current >= totalPages) {
-          clearInterval(interval);
-          setIsCompleted(true);
-          setTimeout(() => onComplete(), 3500);
-        }
-      }, 700);
-
-      return () => clearInterval(interval);
     }
-  }, [jobDetails, totalPages, onComplete]);
 
-  const percentage = Math.min(100, Math.round((pagesPrinted / totalPages) * 100));
+    if (!startedRef.current) {
+      startedRef.current = true;
+      runRealPrint();
+    }
+
+    return () => {
+      if (typeof unsub === "function") unsub();
+    };
+  }, [jobDetails.jobId, runRealPrint]);
+
+  const isCompleted = statusPhase === "COMPLETED";
+  const isError = statusPhase === "ERROR";
+  const percentage = isCompleted
+    ? 100
+    : Math.min(100, Math.round((pagesPrinted / Math.max(1, totalPages)) * 100));
+
+  const isColor = String(jobDetails.configuration?.colorMode || "").toLowerCase() === "color";
+  const isDuplex = String(jobDetails.configuration?.simplexDuplex || "").toLowerCase() === "duplex";
 
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#fcd462] via-[#fae07c] to-[#f3f4f7] text-neutral-900 selection:bg-yellow-200 selection:text-neutral-900 relative overflow-hidden select-none font-sans">
@@ -75,7 +124,11 @@ export function PrintingProgressScreen({
         <span className="text-[11px] font-semibold tracking-tight text-neutral-200">
           {machineName}
         </span>
-        <div className="w-1.5 h-1.5 rounded-full shrink-0 bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
+        <div
+          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+            isError ? "bg-rose-400" : "bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(52,211,153,0.8)]"
+          }`}
+        />
       </div>
 
       {/* ── 2. Desktop Mode Header ── */}
@@ -94,18 +147,22 @@ export function PrintingProgressScreen({
         </div>
       </header>
 
-      {/* ── 3. Main Dispensing Card (Zero Borders, Matching App UI) ── */}
+      {/* ── 3. Main Dispensing Card ── */}
       <main className="flex-1 w-full max-w-lg mx-auto px-4 z-10 relative flex flex-col justify-center py-8">
         <div className="bg-white rounded-[20px] p-6 sm:p-8 shadow-[0_10px_40px_rgba(0,0,0,0.08)] border-0 space-y-6 text-center animate-in zoom-in-95 duration-200">
-          {/* Animated Status Icon */}
+          {/* Status Icon */}
           <div
             className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto shadow-xs transition-all duration-300 border-0 ${
-              isCompleted
+              isError
+                ? "bg-rose-50 text-rose-600"
+                : isCompleted
                 ? "bg-emerald-50 text-[#0c831f] scale-110"
                 : "bg-amber-50 text-amber-600 animate-pulse"
             }`}
           >
-            {isCompleted ? (
+            {isError ? (
+              <AlertCircle className="w-8 h-8 text-rose-600" />
+            ) : isCompleted ? (
               <Check className="w-8 h-8 stroke-[3.5] text-[#0c831f]" />
             ) : (
               <Printer className="w-8 h-8" />
@@ -115,67 +172,108 @@ export function PrintingProgressScreen({
           <div className="space-y-1.5">
             <span
               className={`text-[10px] font-bold uppercase tracking-wider px-3 py-1 rounded-full inline-block border-0 ${
-                isCompleted
+                isError
+                  ? "bg-rose-100 text-rose-700"
+                  : isCompleted
                   ? "bg-emerald-100 text-[#0c831f]"
                   : "bg-amber-100/70 text-amber-900"
               }`}
             >
-              {isCompleted ? "Printing Complete" : "Laser Spooler Active"}
+              {isError
+                ? "Spooler Failed"
+                : isCompleted
+                ? "Printing Complete"
+                : statusPhase === "STREAMING"
+                ? "Streaming Encrypted PDF"
+                : "Windows Spooler Active"}
             </span>
             <h1 className="text-xl sm:text-2xl font-bold text-[#1c1c1c] tracking-tight">
-              {isCompleted ? "Please Collect Your Prints" : "Dispensing Document..."}
+              {isError
+                ? "Printer Connection Error"
+                : isCompleted
+                ? "Please Collect Your Prints"
+                : "Dispensing Document..."}
             </h1>
-            <p className="text-xs sm:text-[13px] text-neutral-600 max-w-xs mx-auto leading-relaxed">
-              {isCompleted
-                ? "Your document has been printed and dispensed into the exit tray below."
-                : `Printing page ${pagesPrinted} of ${totalPages}. Keep the tray clear.`}
+            <p className="text-xs sm:text-[13px] text-neutral-600 max-w-sm mx-auto leading-relaxed">
+              {isError
+                ? errorMessage
+                : isCompleted
+                ? `Your document has been spooled to ${printerName || "printer"} and dispensed.`
+                : statusPhase === "STREAMING"
+                ? `Downloading "${currentDocName}" from cloud vault...`
+                : `Spooling page ${pagesPrinted} of ${totalPages} (${currentDocName})...`}
             </p>
           </div>
 
           {/* Progress Bar & Page Counter */}
-          <div className="space-y-2 bg-neutral-50 p-4 rounded-xl border-0">
-            <div className="flex justify-between items-center text-xs font-semibold text-neutral-700">
-              <span className="flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-neutral-500" />
-                <span>
-                  {pagesPrinted} of {totalPages} pages dispensed
+          {!isError && (
+            <div className="space-y-2 bg-neutral-50 p-4 rounded-xl border-0">
+              <div className="flex justify-between items-center text-xs font-semibold text-neutral-700">
+                <span className="flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-neutral-500" />
+                  <span>
+                    {pagesPrinted} of {totalPages} pages spooled
+                    {spoolerJobId ? ` (Spooler #${spoolerJobId})` : ""}
+                  </span>
                 </span>
-              </span>
-              <span className="font-mono font-bold text-[#0c831f] text-sm">
-                {percentage}%
-              </span>
-            </div>
+                <span className="font-mono font-bold text-[#0c831f] text-sm">
+                  {percentage}%
+                </span>
+              </div>
 
-            <div className="w-full bg-neutral-200 h-2.5 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  isCompleted ? "bg-[#0c831f]" : "bg-neutral-900"
-                }`}
-                style={{ width: `${percentage}%` }}
-              />
+              <div className="w-full bg-neutral-200 h-2.5 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    isCompleted ? "bg-[#0c831f]" : "bg-neutral-900"
+                  }`}
+                  style={{ width: `${percentage}%` }}
+                />
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Print Options Pills (Clean Zero-Border Badges) */}
-          <div className="flex items-center justify-center gap-2 text-[11px] font-medium text-neutral-600">
+          {/* Print Options Pills */}
+          <div className="flex items-center justify-center flex-wrap gap-2 text-[11px] font-medium text-neutral-600">
             <span className="px-2.5 py-1 rounded-md bg-neutral-100 border-0">
-              {jobDetails.configuration?.colorMode === "COLOR" ? "Color Print" : "Black & White"}
+              {isColor ? "Color Print" : "Black & White"}
             </span>
             <span>•</span>
             <span className="px-2.5 py-1 rounded-md bg-neutral-100 border-0">
-              {jobDetails.configuration?.simplexDuplex === "DUPLEX" ? "Double-Sided" : "Single-Sided"}
+              {isDuplex ? "Double-Sided" : "Single-Sided"}
             </span>
             <span>•</span>
             <span className="px-2.5 py-1 rounded-md bg-neutral-100 border-0">
-              {jobDetails.configuration?.copies || 1} {jobDetails.configuration?.copies === 1 ? "Copy" : "Copies"}
+              {jobDetails.configuration?.copies || 1}{" "}
+              {(jobDetails.configuration?.copies || 1) === 1 ? "Copy" : "Copies"}
             </span>
           </div>
 
-          {/* Exit Tray Callout */}
-          <div className="pt-2 flex items-center justify-center gap-2 text-xs font-semibold text-neutral-700">
-            <ArrowDown className="w-4 h-4 text-[#0c831f] animate-bounce" />
-            <span>Collect from bottom delivery tray</span>
-          </div>
+          {/* Action / Exit Tray Callout */}
+          {isError ? (
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={runRealPrint}
+                className="px-4 py-2.5 bg-[#0c831f] hover:bg-[#0a6e1a] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer border-0"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>Retry Print</span>
+              </button>
+              <button
+                type="button"
+                onClick={onComplete}
+                className="px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer border-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Kiosk</span>
+              </button>
+            </div>
+          ) : (
+            <div className="pt-2 flex items-center justify-center gap-2 text-xs font-semibold text-neutral-700">
+              <ArrowDown className="w-4 h-4 text-[#0c831f] animate-bounce" />
+              <span>Collect from bottom delivery tray</span>
+            </div>
+          )}
         </div>
       </main>
     </div>

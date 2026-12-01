@@ -19,6 +19,38 @@ export default function App() {
   const [isCheckingStartup, setIsCheckingStartup] = useState<boolean>(true);
   const [isPaired, setIsPaired] = useState<boolean>(false);
 
+  // Sync machineId with Electron Main Process whenever it changes
+  useEffect(() => {
+    const kioskApi = (window as any).kioskApi;
+    if (kioskApi?.setMachineId) {
+      kioskApi.setMachineId(machineId || "");
+    }
+  }, [machineId]);
+
+  // Listen to real local Electron Windows Spooler telemetry
+  useEffect(() => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi) return;
+
+    kioskApi.getPrinterStatus?.().then((tel: any) => {
+      if (tel?.connection && tel.connection !== "ONLINE") {
+        setPrinterState(tel.connection);
+      } else if (tel?.printerState) {
+        setPrinterState(tel.printerState);
+      }
+    }).catch(() => {});
+
+    if (kioskApi.onPrinterTelemetry) {
+      return kioskApi.onPrinterTelemetry((tel: any) => {
+        if (tel?.connection && tel.connection !== "ONLINE") {
+          setPrinterState(tel.connection);
+        } else if (tel?.printerState) {
+          setPrinterState(tel.printerState);
+        }
+      });
+    }
+  }, []);
+
   // 1. Strict Startup Pairing & Auto-Pair Check
   useEffect(() => {
     const checkStartupPairing = async () => {
@@ -30,8 +62,17 @@ export default function App() {
       const storedCode = localStorage.getItem("kiosk_pair_code");
       const storedId = localStorage.getItem("kiosk_machine_id");
 
+      let electronConfigId = "";
+      try {
+        const kioskApi = (window as any).kioskApi;
+        if (kioskApi?.getConfig) {
+          const cfg = await kioskApi.getConfig();
+          electronConfigId = cfg?.machineId || "";
+        }
+      } catch {}
+
       const targetCode = urlCode || storedCode;
-      const targetId = urlId || storedId;
+      const targetId = urlId || storedId || electronConfigId;
 
       if (!targetCode && !targetId) {
         setIsCheckingStartup(false);
@@ -67,13 +108,11 @@ export default function App() {
           const autoPairAllowed = matched.autoPairEnabled !== false;
 
           if (autoPairAllowed) {
-            // Auto-Pair Succeeded!
             setMachineId(matched.machineId);
             setMachineName(matched.name || "Kiosk Terminal");
             setIsPaired(true);
             setCurrentScreen("otp");
           } else {
-            // Admin requires pair code on every startup!
             setMachineId(matched.machineId);
             setMachineName(matched.name || "Kiosk Terminal");
             setIsPaired(false);
@@ -111,10 +150,13 @@ export default function App() {
       localStorage.setItem("kiosk_machine_name", machine.name);
     }
 
+    const kioskApi = (window as any).kioskApi;
+    kioskApi?.setMachineId?.(machine.machineId);
+
     setCurrentScreen(activeOverlay?.active ? "overlay" : "otp");
   };
 
-  // 2. Listen to dynamic Master PIN from Firebase RTDB (configured in Admin -> Settings)
+  // 2. Listen to dynamic Master PIN from Firebase RTDB
   useEffect(() => {
     const masterCodeRef = ref(database, "systemSettings/masterKioskCode");
     const unsub = onValue(masterCodeRef, (snap) => {
@@ -125,7 +167,7 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // 3. Listen to Machine record in Firebase RTDB to keep display name in sync
+  // 3. Listen to Machine record & preload queued jobs assigned to this machine
   useEffect(() => {
     if (!machineId) return;
     const machineRef = ref(database, `machines/${machineId}`);
@@ -154,15 +196,48 @@ export default function App() {
 
     const printerRef = ref(database, `machinePrinterStatus/${machineId}`);
     const unsubPrinter = onValue(printerRef, (snap) => {
-      if (snap.exists()) {
+      if (snap.exists() && !(window as any).kioskApi) {
         const val = snap.val();
-        if (val.printerState) setPrinterState(val.printerState);
+        if (val.connection && val.connection !== "ONLINE") {
+          setPrinterState(val.connection);
+        } else if (val.printerState) {
+          setPrinterState(val.printerState);
+        }
+      }
+    });
+
+    // Background preload of PAID jobs assigned specifically to this machineId
+    const jobsRef = ref(database, "printJobs");
+    const preloadedSet = new Set<string>();
+    const unsubJobs = onValue(jobsRef, (snap) => {
+      const kioskApi = (window as any).kioskApi;
+      if (!kioskApi?.preloadJob || !snap.exists()) return;
+      const all = snap.val();
+      for (const [jId, jVal] of Object.entries(all)) {
+        const job = jVal as any;
+        if (
+          job.machineId === machineId &&
+          job.payment?.status === "PAID" &&
+          !job.otpConsumed &&
+          !preloadedSet.has(jId)
+        ) {
+          preloadedSet.add(jId);
+          const docs = Array.isArray(job.documents) && job.documents.length > 0
+            ? job.documents
+            : [{ documentId: job.documentId }];
+          for (const d of docs) {
+            if (d?.documentId) {
+              kioskApi.preloadJob(jId, d.documentId).catch(() => {});
+            }
+          }
+        }
       }
     });
 
     return () => {
       if (typeof unsubMachine === "function") unsubMachine();
       if (typeof unsubPrinter === "function") unsubPrinter();
+      if (typeof unsubJobs === "function") unsubJobs();
     };
   }, [machineId]);
 
@@ -183,7 +258,6 @@ export default function App() {
         setActiveOverlay(mVal);
         setCurrentScreen((prev) => (prev === "config" || prev === "printing" ? prev : "overlay"));
       } else {
-        // Fallback to check global
         if (typeof unsubGlobal === "function") unsubGlobal();
         unsubGlobal = onValue(globalOverlayRef, (gSnap) => {
           const gVal = gSnap.val() as MachineOverlay | null;
@@ -236,6 +310,7 @@ export default function App() {
       {currentScreen === "printing" && activeJob && (
         <PrintingProgressScreen
           jobDetails={activeJob}
+          machineName={machineName}
           onComplete={() => {
             setActiveJob(null);
             setCurrentScreen("otp");
@@ -261,10 +336,17 @@ export default function App() {
             setMachineName(newName);
             localStorage.setItem("kiosk_machine_id", newId);
             localStorage.setItem("kiosk_machine_name", newName);
+            (window as any).kioskApi?.setMachineId?.(newId);
           }}
           onUnpair={() => {
             setIsPaired(false);
+            setMachineId("");
+            (window as any).kioskApi?.setMachineId?.("");
             setCurrentScreen("pairing");
+          }}
+          onTriggerPrintJob={(jobDetails) => {
+            setActiveJob(jobDetails);
+            setCurrentScreen("printing");
           }}
         />
       )}

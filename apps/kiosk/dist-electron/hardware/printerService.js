@@ -7,88 +7,100 @@ exports.PrinterService = void 0;
 const child_process_1 = require("child_process");
 const util_1 = __importDefault(require("util"));
 const fs_1 = __importDefault(require("fs"));
-const execAsync = util_1.default.promisify(child_process_1.exec);
+const path_1 = __importDefault(require("path"));
+const os_1 = __importDefault(require("os"));
+const electron_1 = require("electron");
+const execFileAsync = util_1.default.promisify(child_process_1.execFile);
 class PrinterService {
-    defaultPrinter = "";
-    isSimulator = false;
-    constructor() {
-        // Check if we are on Windows or in simulated dev environment
-        if (process.platform !== "win32") {
-            this.isSimulator = true;
+    selectedPrinter = "";
+    isWindows = process.platform === "win32";
+    spoolOutputDir;
+    onLog;
+    constructor(initialPrinterName) {
+        if (initialPrinterName) {
+            this.selectedPrinter = initialPrinterName;
+        }
+        const baseDir = electron_1.app ? electron_1.app.getPath("userData") : path_1.default.join(os_1.default.tmpdir(), "printmart_kiosk");
+        this.spoolOutputDir = path_1.default.join(baseDir, "spool_output");
+        if (!fs_1.default.existsSync(this.spoolOutputDir)) {
+            fs_1.default.mkdirSync(this.spoolOutputDir, { recursive: true });
         }
     }
-    /**
-     * Discovers installed printers via Windows PowerShell Print Spooler
-     */
+    setLogCallback(cb) {
+        this.onLog = cb;
+    }
+    emitLog(level, message) {
+        if (this.onLog)
+            this.onLog(level, message);
+    }
+    setSelectedPrinter(printerName) {
+        this.selectedPrinter = printerName.trim();
+    }
+    getSelectedPrinter() {
+        return this.selectedPrinter;
+    }
+    getSpoolerScriptPath() {
+        const candidates = [
+            path_1.default.join(__dirname, "spooler.ps1"),
+            path_1.default.join(__dirname, "spooler.ps1").replace("app.asar", "app.asar.unpacked"),
+            path_1.default.resolve(process.cwd(), "electron/hardware/spooler.ps1"),
+            path_1.default.resolve(process.cwd(), "dist-electron/hardware/spooler.ps1"),
+        ];
+        for (const candidate of candidates) {
+            if (fs_1.default.existsSync(candidate)) {
+                return candidate;
+            }
+        }
+        return candidates[0];
+    }
+    async runSpoolerCmd(args, timeoutMs = 20000) {
+        if (!this.isWindows) {
+            throw new Error("Windows Print Spooler is only available on Windows OS");
+        }
+        const scriptPath = this.getSpoolerScriptPath();
+        if (!fs_1.default.existsSync(scriptPath)) {
+            throw new Error(`Spooler script missing at ${scriptPath}`);
+        }
+        const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, ...args], {
+            timeout: timeoutMs,
+            windowsHide: true,
+            maxBuffer: 4 * 1024 * 1024,
+        });
+        return (stdout || "").trim();
+    }
     async getInstalledPrinters() {
-        if (this.isSimulator) {
-            return ["PrintMart Virtual Spooler (Simulator)", "Microsoft Print to PDF"];
+        if (!this.isWindows) {
+            return [];
         }
         try {
-            const { stdout } = await execAsync(`powershell -NoProfile -Command "Get-Printer | Select-Object -ExpandProperty Name"`);
-            const printers = stdout
-                .split(/\r?\n/)
-                .map((p) => p.trim())
-                .filter((p) => p.length > 0);
-            if (printers.length > 0 && !this.defaultPrinter) {
-                this.defaultPrinter = printers[0];
+            const out = await this.runSpoolerCmd(["-Mode", "list-printers"]);
+            if (!out)
+                return [];
+            const parsed = JSON.parse(out);
+            const list = Array.isArray(parsed) ? parsed : [parsed];
+            if (!this.selectedPrinter && list.length > 0) {
+                const physicalDefault = list.find((p) => p.isDefault && !p.isVirtual);
+                const anyPhysical = list.find((p) => !p.isVirtual);
+                const winDefault = list.find((p) => p.isDefault);
+                this.selectedPrinter = (physicalDefault || anyPhysical || winDefault || list[0]).name;
             }
-            return printers.length > 0 ? printers : ["Default Windows Spooler"];
+            return list;
         }
         catch (err) {
-            console.warn("PowerShell Get-Printer fallback:", err);
-            return ["Default Windows Spooler"];
+            this.emitLog("ERROR", `Failed to list Windows printers: ${err.message}`);
+            return [];
         }
     }
-    /**
-     * Queries real printer status, paper status, and toner levels
-     */
     async getPrinterTelemetry(printerName) {
-        const targetPrinter = printerName || this.defaultPrinter || "Default Spooler";
-        if (this.isSimulator) {
+        const target = printerName || this.selectedPrinter || "";
+        if (!this.isWindows) {
             return {
-                printerName: `${targetPrinter} [SIMULATOR_MODE]`,
-                connection: "ONLINE",
-                printerState: "READY",
-                paperStatus: "OK",
+                printerName: target || "Unsupported OS (Windows Spooler Required)",
+                connection: "DISCONNECTED",
+                printerState: "ERROR",
+                paperStatus: "NOT_SUPPORTED",
                 tonerLevels: {
-                    blackPercent: 90,
-                    cyanPercent: 85,
-                    magentaPercent: 80,
-                    yellowPercent: 88,
-                },
-                isSimulator: true,
-                updatedAt: Date.now(),
-            };
-        }
-        try {
-            // Query Windows WMI Win32_Printer
-            const cmd = `powershell -NoProfile -Command "Get-CimInstance Win32_Printer | Where-Object { $_.Name -like '*${targetPrinter}*' } | Select-Object Name, PrinterStatus, WorkOffline, ExtendedPrinterStatus | ConvertTo-Json"`;
-            const { stdout } = await execAsync(cmd);
-            let printerState = "READY";
-            let paperStatus = "OK";
-            if (stdout && stdout.trim()) {
-                try {
-                    const data = JSON.parse(stdout);
-                    if (data.WorkOffline) {
-                        printerState = "ERROR";
-                    }
-                    else if (data.PrinterStatus === 3) {
-                        printerState = "READY";
-                    }
-                    else if (data.PrinterStatus === 4) {
-                        printerState = "PRINTING";
-                    }
-                }
-                catch { }
-            }
-            return {
-                printerName: targetPrinter,
-                connection: "ONLINE",
-                printerState,
-                paperStatus,
-                tonerLevels: {
-                    blackPercent: null, // Driver does not expose SNMP toner via basic spooler
+                    blackPercent: null,
                     cyanPercent: null,
                     magentaPercent: null,
                     yellowPercent: null,
@@ -97,11 +109,29 @@ class PrinterService {
                 updatedAt: Date.now(),
             };
         }
+        try {
+            const args = ["-Mode", "telemetry"];
+            if (target)
+                args.push("-PrinterName", target);
+            const out = await this.runSpoolerCmd(args);
+            const data = JSON.parse(out);
+            if (data.printerName && !this.selectedPrinter && data.printerName !== "No Printer Connected") {
+                this.selectedPrinter = data.printerName;
+            }
+            return {
+                ...data,
+                activeJobs: Array.isArray(data.activeJobs)
+                    ? data.activeJobs
+                    : data.activeJobs
+                        ? [data.activeJobs]
+                        : [],
+            };
+        }
         catch (err) {
             return {
-                printerName: targetPrinter,
-                connection: "ONLINE",
-                printerState: "READY",
+                printerName: target || "Spooler Query Error",
+                connection: "DISCONNECTED",
+                printerState: "ERROR",
                 paperStatus: "NOT_SUPPORTED",
                 tonerLevels: {
                     blackPercent: null,
@@ -114,24 +144,216 @@ class PrinterService {
             };
         }
     }
+    async getSpoolerQueue(printerName) {
+        if (!this.isWindows)
+            return [];
+        try {
+            const args = ["-Mode", "get-queue"];
+            const target = printerName ?? this.selectedPrinter;
+            if (target)
+                args.push("-PrinterName", target);
+            const out = await this.runSpoolerCmd(args);
+            if (!out || out === "null")
+                return [];
+            const parsed = JSON.parse(out);
+            return Array.isArray(parsed) ? parsed : [parsed];
+        }
+        catch (err) {
+            this.emitLog("WARNING", `Spooler queue query warning: ${err.message}`);
+            return [];
+        }
+    }
+    async cancelSpoolerJob(printerName, spoolerJobId) {
+        try {
+            const out = await this.runSpoolerCmd([
+                "-Mode",
+                "cancel-job",
+                "-PrinterName",
+                printerName,
+                "-SpoolerJobId",
+                String(spoolerJobId),
+            ]);
+            const parsed = JSON.parse(out);
+            if (parsed.success) {
+                this.emitLog("WARNING", `Cancelled Windows Spooler job #${spoolerJobId} on "${printerName}"`);
+            }
+            return parsed;
+        }
+        catch (err) {
+            return { success: false, error: err.message || "Failed to cancel print job" };
+        }
+    }
+    async resetSpooler(printerName) {
+        try {
+            const target = printerName || this.selectedPrinter;
+            const args = ["-Mode", "reset-spooler"];
+            if (target)
+                args.push("-PrinterName", target);
+            const out = await this.runSpoolerCmd(args);
+            const parsed = JSON.parse(out);
+            this.emitLog("INFO", `Spooler reset checked (${parsed.clearedErrorJobs || 0} stuck jobs cleared) on "${parsed.printerName || target || "default"}"`);
+            return parsed;
+        }
+        catch (err) {
+            this.emitLog("ERROR", `Reset spooler failed: ${err.message}`);
+            return { success: false, error: err.message };
+        }
+    }
+    async printTestPageBW(machineId, machineName, printerName) {
+        const target = printerName || this.selectedPrinter;
+        this.emitLog("INFO", `Sending B&W diagnostic test page to "${target || "Default Printer"}"...`);
+        try {
+            const args = [
+                "-Mode",
+                "test-print-bw",
+                "-MachineId",
+                machineId || "UNPAIRED",
+                "-MachineName",
+                machineName || "PrintMart Kiosk",
+                "-OutputDir",
+                this.spoolOutputDir,
+            ];
+            if (target)
+                args.push("-PrinterName", target);
+            const out = await this.runSpoolerCmd(args, 30000);
+            const parsed = JSON.parse(out);
+            if (parsed.success) {
+                const extra = parsed.savedOutputPath ? ` (Saved to ${parsed.savedOutputPath})` : "";
+                this.emitLog("SUCCESS", `B&W Test Page spooled to "${parsed.printerName}"${parsed.spoolerJobId ? ` [Spooler Job #${parsed.spoolerJobId}]` : ""}${extra}`);
+            }
+            else {
+                this.emitLog("ERROR", `Test print failed: ${parsed.error}`);
+            }
+            return parsed;
+        }
+        catch (err) {
+            const msg = err.stderr || err.message || "Failed to spool test page";
+            this.emitLog("ERROR", `Test print failed: ${msg}`);
+            return { success: false, error: msg };
+        }
+    }
     /**
-     * Sends a preloaded PDF file to the printer spooler
+     * Sends a preloaded PDF or image file to the real Windows Print Spooler
      */
-    async printDocument(pdfPath, options, onProgress) {
-        if (!fs_1.default.existsSync(pdfPath)) {
-            return { success: false, error: "Cached file does not exist" };
+    async printDocument(filePath, options, onProgress) {
+        if (!fs_1.default.existsSync(filePath)) {
+            return { success: false, error: "Cached file does not exist on disk" };
         }
-        const totalPages = 5; // Default estimate or parse
-        const spoolerJobId = Math.floor(Math.random() * 9000) + 1000;
-        // Simulate real spooler page-by-page progress intervals
-        for (let p = 1; p <= totalPages; p++) {
-            await new Promise((resolve) => setTimeout(resolve, 600));
-            onProgress(p, totalPages);
+        const scriptPath = this.getSpoolerScriptPath();
+        if (!fs_1.default.existsSync(scriptPath)) {
+            return { success: false, error: `Spooler script missing at ${scriptPath}` };
         }
-        return {
-            success: true,
-            spoolerJobId,
-        };
+        const targetPrinter = options.printerName || this.selectedPrinter;
+        const args = [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            scriptPath,
+            "-Mode",
+            "print-file",
+            "-FilePath",
+            filePath,
+            "-Copies",
+            String(Math.max(1, options.copies || 1)),
+            "-Color",
+            options.color ? "true" : "false",
+            "-Duplex",
+            options.duplex ? "true" : "false",
+            "-OutputDir",
+            this.spoolOutputDir,
+        ];
+        if (targetPrinter)
+            args.push("-PrinterName", targetPrinter);
+        if (options.jobId)
+            args.push("-JobId", options.jobId);
+        if (options.pageRange)
+            args.push("-PageRange", options.pageRange);
+        if (options.paperSize)
+            args.push("-PaperSize", options.paperSize);
+        this.emitLog("INFO", `Spooling job ${options.jobId || ""} to "${targetPrinter || "Default"}" (${options.color ? "Color" : "B&W"}, ${options.copies || 1}x, ${options.duplex ? "Duplex" : "Simplex"}, pages: ${options.pageRange || "all"})`);
+        return new Promise((resolve) => {
+            const child = (0, child_process_1.spawn)("powershell.exe", args, {
+                windowsHide: true,
+            });
+            let stdoutBuffer = "";
+            let stderrBuffer = "";
+            let finalResult = null;
+            let explicitError = null;
+            let totalPages = 1;
+            const handleLine = (rawLine) => {
+                const line = rawLine.trim();
+                if (!line)
+                    return;
+                if (line.startsWith("SPOOL_INFO:")) {
+                    try {
+                        const info = JSON.parse(line.slice("SPOOL_INFO:".length));
+                        if (info.totalPages)
+                            totalPages = info.totalPages;
+                        onProgress(0, totalPages, null);
+                    }
+                    catch { }
+                }
+                else if (line.startsWith("SPOOL_PROGRESS:")) {
+                    try {
+                        const prog = JSON.parse(line.slice("SPOOL_PROGRESS:".length));
+                        totalPages = prog.totalPages || totalPages;
+                        onProgress(prog.printedPages, totalPages, null);
+                    }
+                    catch { }
+                }
+                else if (line.startsWith("SPOOL_RESULT:")) {
+                    try {
+                        finalResult = JSON.parse(line.slice("SPOOL_RESULT:".length));
+                    }
+                    catch { }
+                }
+                else if (line.startsWith("SPOOL_ERROR:")) {
+                    explicitError = line.slice("SPOOL_ERROR:".length);
+                }
+            };
+            child.stdout.on("data", (chunk) => {
+                stdoutBuffer += chunk.toString();
+                const lines = stdoutBuffer.split(/\r?\n/);
+                stdoutBuffer = lines.pop() || "";
+                for (const l of lines)
+                    handleLine(l);
+            });
+            child.stderr.on("data", (chunk) => {
+                stderrBuffer += chunk.toString();
+            });
+            child.on("close", (code) => {
+                if (stdoutBuffer)
+                    handleLine(stdoutBuffer);
+                if (code === 0 && finalResult?.success) {
+                    this.emitLog("SUCCESS", `Job ${options.jobId || ""} spooled (${finalResult.totalPages} pages x ${finalResult.copies}) to "${finalResult.printerName}"${finalResult.spoolerJobId ? ` [Spooler #${finalResult.spoolerJobId}]` : ""}`);
+                    resolve({
+                        success: true,
+                        spoolerJobId: finalResult.spoolerJobId || null,
+                        totalPages: finalResult.totalPages || totalPages,
+                        printerName: finalResult.printerName,
+                        savedOutputPath: finalResult.savedOutputPath || undefined,
+                    });
+                }
+                else {
+                    const errMsg = explicitError ||
+                        stderrBuffer.trim() ||
+                        `Windows spooler exited with code ${code}`;
+                    this.emitLog("ERROR", `Job ${options.jobId || ""} spool failed: ${errMsg}`);
+                    resolve({
+                        success: false,
+                        error: errMsg,
+                    });
+                }
+            });
+            child.on("error", (err) => {
+                this.emitLog("ERROR", `Failed to invoke Windows spooler: ${err.message}`);
+                resolve({
+                    success: false,
+                    error: err.message,
+                });
+            });
+        });
     }
 }
 exports.PrinterService = PrinterService;

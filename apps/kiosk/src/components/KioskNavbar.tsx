@@ -47,6 +47,10 @@ export function KioskNavbar({
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
             printerState === "READY"
               ? "bg-emerald-400 animate-pulse shadow-[0_0_6px_rgba(52,211,153,0.8)]"
+              : printerState === "PRINTING"
+              ? "bg-sky-400 animate-ping"
+              : printerState === "OFFLINE" || printerState === "DISCONNECTED" || printerState === "ERROR" || printerState === "OUT_OF_PAPER" || printerState === "PAPER_JAM"
+              ? "bg-rose-500"
               : "bg-amber-400"
           }`}
         />

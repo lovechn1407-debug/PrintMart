@@ -1,23 +1,25 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import {
   ShieldCheck,
   Printer,
-  Wifi,
   ArrowLeft,
   RotateCw,
-  CheckCircle2,
   AlertCircle,
   KeyRound,
-  Save,
   Activity,
   Sliders,
   RotateCcw,
-  Sparkles,
   Trash2,
+  ListChecks,
+  CheckCircle2,
+  XCircle,
+  Server,
+  Play,
+  RefreshCw,
 } from "lucide-react";
-import { database, ref, onValue, set, update, get } from "../firebase";
+import { database, ref, onValue, set, get } from "../firebase";
 import { GuillocheAura } from "../components/GuillocheAura";
 import { NoticeModal } from "../components/NoticeModal";
 
@@ -27,6 +29,7 @@ interface ConfigPanelScreenProps {
   onExit: () => void;
   onUpdateMachine: (newId: string, newName: string) => void;
   onUnpair?: () => void;
+  onTriggerPrintJob?: (jobDetails: any) => void;
 }
 
 interface LogEntry {
@@ -42,15 +45,21 @@ export function ConfigPanelScreen({
   onExit,
   onUpdateMachine,
   onUnpair,
+  onTriggerPrintJob,
 }: ConfigPanelScreenProps) {
-  const [activeTab, setActiveTab] = useState<"identity" | "hardware" | "logs">("identity");
+  const [activeTab, setActiveTab] = useState<"identity" | "hardware" | "jobs" | "logs">("hardware");
+
+  const hasElectron = typeof window !== "undefined" && Boolean((window as any).kioskApi);
 
   // Machine Identity State
   const [currentId, setCurrentId] = useState<string>(machineId);
   const [nameInput, setNameInput] = useState<string>(machineName);
-  const [locationInput, setLocationInput] = useState<string>("Ground Floor, Central Library");
+  const [locationInput, setLocationInput] = useState<string>("Not Assigned");
   const [autoPairPolicy, setAutoPairPolicy] = useState<boolean>(true);
   const [pairCodeInput, setPairCodeInput] = useState<string>("");
+  const [serverUrlInput, setServerUrlInput] = useState<string>("");
+  const [savingServerUrl, setSavingServerUrl] = useState<boolean>(false);
+
   const [modalNotice, setModalNotice] = useState<{
     isOpen: boolean;
     type: "error" | "success" | "info";
@@ -63,112 +72,307 @@ export function ConfigPanelScreen({
     message: "",
   });
 
-  // Printer Telemetry State
+  // Real Printer Telemetry & Installed Printers State (No fake defaults)
   const [printerData, setPrinterData] = useState<any>({
-    connection: "ONLINE",
-    printerName: "HP LaserJet Enterprise 500 (Kiosk Spooler)",
-    printerState: "READY",
-    paperStatus: "OK",
-    paperPercentage: 92,
-    blackInkPercentage: 88,
-    cyanInkPercentage: 84,
-    magentaInkPercentage: 82,
-    yellowInkPercentage: 86,
-    temperatureC: 32,
+    connection: "DISCONNECTED",
+    printerName: hasElectron ? "Detecting Windows Printer..." : "Browser Preview (No Spooler)",
+    driverName: "",
+    portName: "",
+    isVirtual: false,
+    spoolerServiceRunning: null,
+    printerState: "UNKNOWN",
+    paperStatus: "NOT_SUPPORTED",
+    supportsColor: false,
+    supportsDuplex: false,
+    tonerLevels: {
+      blackPercent: null,
+      cyanPercent: null,
+      magentaPercent: null,
+      yellowPercent: null,
+    },
+    spoolerQueueCount: 0,
+    activeJobs: [],
+    isSimulator: false,
+    updatedAt: null,
   });
-  const [testPrinting, setTestPrinting] = useState<boolean>(false);
 
-  // Diagnostic Logs State
+  const [installedPrinters, setInstalledPrinters] = useState<any[]>([]);
+  const [spoolerQueue, setSpoolerQueue] = useState<any[]>([]);
+  const [loadingPrinters, setLoadingPrinters] = useState<boolean>(false);
+  const [testPrinting, setTestPrinting] = useState<boolean>(false);
+  const [resettingSpooler, setResettingSpooler] = useState<boolean>(false);
+
+  // Real PrintMart Jobs from Firebase RTDB
+  const [printJobs, setPrintJobs] = useState<any[]>([]);
+  const [jobFilter, setJobFilter] = useState<"all" | "kiosk" | "paid" | "completed">("all");
+
+  // Real Diagnostic Logs State
   const [logs, setLogs] = useState<LogEntry[]>([
     {
-      id: "1",
-      timestamp: new Date(Date.now() - 180000).toLocaleTimeString(),
-      level: "INFO",
-      message: `Kiosk system initialized with Terminal ID: ${machineId}`,
-    },
-    {
-      id: "2",
-      timestamp: new Date(Date.now() - 120000).toLocaleTimeString(),
-      level: "SUCCESS",
-      message: "Firebase RTDB live connection established (asia-southeast1)",
-    },
-    {
-      id: "3",
-      timestamp: new Date(Date.now() - 60000).toLocaleTimeString(),
-      level: "INFO",
-      message: "Printer spooler telemetry verified: Paper OK, Toner OK",
-    },
-    {
-      id: "4",
+      id: "init_0",
       timestamp: new Date().toLocaleTimeString(),
-      level: "SUCCESS",
-      message: "Terminal operational in Kiosk Mode",
+      level: "INFO",
+      message: hasElectron
+        ? `Diagnostics opened on Electron Desktop Terminal (ID: ${machineId || "UNPAIRED"})`
+        : `Diagnostics opened in Web Browser mode (ID: ${machineId || "UNPAIRED"})`,
     },
   ]);
 
-  // Load Machine Info from Firebase RTDB on mount
+  const addLog = useCallback((level: "INFO" | "SUCCESS" | "WARNING" | "ERROR", message: string) => {
+    const newEntry: LogEntry = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toLocaleTimeString(),
+      level,
+      message,
+    };
+    setLogs((prev) => [newEntry, ...prev].slice(0, 150));
+  }, []);
+
+  // Load real Electron config, printers, spooler queue, and live logs
+  const refreshHardwareTelemetry = useCallback(async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi) return;
+
+    setLoadingPrinters(true);
+    try {
+      const [printers, telemetry, queue] = await Promise.all([
+        kioskApi.getPrinters?.() || [],
+        kioskApi.getPrinterStatus?.(),
+        kioskApi.getSpoolerQueue?.() || [],
+      ]);
+
+      if (Array.isArray(printers)) setInstalledPrinters(printers);
+      if (telemetry) setPrinterData(telemetry);
+      if (Array.isArray(queue)) setSpoolerQueue(queue);
+    } catch (err: any) {
+      addLog("ERROR", `Hardware query failed: ${err.message}`);
+    } finally {
+      setLoadingPrinters(false);
+    }
+  }, [addLog]);
+
   useEffect(() => {
-    if (!currentId) return;
-    const machRef = ref(database, `machines/${currentId}`);
-    const unsub = onValue(machRef, (snap) => {
-      if (snap.exists()) {
-        const val = snap.val();
-        if (val.name) setNameInput(val.name);
-        if (val.location) setLocationInput(val.location);
-        if (val.autoPairEnabled !== undefined) setAutoPairPolicy(val.autoPairEnabled !== false);
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi) return;
+
+    kioskApi.getConfig?.().then((cfg: any) => {
+      if (cfg?.serverUrl) setServerUrlInput(cfg.serverUrl);
+    }).catch(() => {});
+
+    kioskApi.getLogs?.().then((buffered: LogEntry[]) => {
+      if (Array.isArray(buffered) && buffered.length > 0) {
+        setLogs(buffered);
       }
+    }).catch(() => {});
+
+    refreshHardwareTelemetry();
+
+    const unsubLog = kioskApi.onSpoolerLog?.((entry: LogEntry) => {
+      setLogs((prev) => [entry, ...prev].slice(0, 150));
     });
 
-    const printerRef = ref(database, `machinePrinterStatus/${currentId}`);
-    const unsubPrinter = onValue(printerRef, (snap) => {
-      if (snap.exists()) {
-        setPrinterData((prev: any) => ({ ...prev, ...snap.val() }));
+    const unsubTel = kioskApi.onPrinterTelemetry?.((tel: any) => {
+      if (tel) {
+        setPrinterData(tel);
+        if (Array.isArray(tel.activeJobs)) {
+          setSpoolerQueue(tel.activeJobs);
+        }
       }
     });
 
     return () => {
-      unsub();
-      unsubPrinter();
+      if (typeof unsubLog === "function") unsubLog();
+      if (typeof unsubTel === "function") unsubTel();
     };
-  }, [currentId]);
+  }, [refreshHardwareTelemetry]);
 
-  // Save Identity Details
-  const handleSaveIdentity = async () => {
-    if (!nameInput.trim()) {
-      setModalNotice({
-        isOpen: true,
-        type: "error",
-        title: "Name Required",
-        message: "Please enter a valid display name for this kiosk.",
+  // Load Machine Info & Real Print Jobs from Firebase RTDB
+  useEffect(() => {
+    const jobsRef = ref(database, "printJobs");
+    const unsubJobs = onValue(jobsRef, (snap) => {
+      if (snap.exists()) {
+        const val = snap.val();
+        const list = Object.entries(val)
+          .map(([id, j]: [string, any]) => ({ ...j, jobId: j.jobId || id }))
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setPrintJobs(list);
+      } else {
+        setPrintJobs([]);
+      }
+    });
+
+    let unsubMach = () => {};
+    let unsubPrinter = () => {};
+
+    if (currentId) {
+      unsubMach = onValue(ref(database, `machines/${currentId}`), (snap) => {
+        if (snap.exists()) {
+          const val = snap.val();
+          if (val.name) setNameInput(val.name);
+          if (val.location) setLocationInput(val.location);
+          if (val.autoPairEnabled !== undefined) setAutoPairPolicy(val.autoPairEnabled !== false);
+        }
       });
-      return;
+
+      if (!hasElectron) {
+        unsubPrinter = onValue(ref(database, `machinePrinterStatus/${currentId}`), (snap) => {
+          if (snap.exists()) {
+            setPrinterData((prev: any) => ({ ...prev, ...snap.val() }));
+          }
+        });
+      }
     }
 
+    return () => {
+      unsubJobs();
+      unsubMach();
+      unsubPrinter();
+    };
+  }, [currentId, hasElectron]);
+
+  // Select Active Windows Printer in Electron Spooler
+  const handleSelectPrinter = async (printerName: string) => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.setSelectedPrinter) return;
+    setLoadingPrinters(true);
     try {
-      await update(ref(database, `machines/${currentId}`), {
-        name: nameInput.trim(),
-        location: locationInput.trim(),
-        updatedAt: Date.now(),
-      });
-
-      onUpdateMachine(currentId, nameInput.trim());
-      localStorage.setItem("kiosk_machine_name", nameInput.trim());
-
+      const tel = await kioskApi.setSelectedPrinter(printerName);
+      if (tel) setPrinterData(tel);
+      await refreshHardwareTelemetry();
       setModalNotice({
         isOpen: true,
         type: "success",
-        title: "Settings Saved",
-        message: `Vending machine name updated to "${nameInput.trim()}".`,
+        title: "Printer Connected",
+        message: `Kiosk Spooler is now bound to "${printerName}".`,
       });
-      addLog("SUCCESS", `Vending machine updated to "${nameInput.trim()}"`);
     } catch (err: any) {
       setModalNotice({
         isOpen: true,
         type: "error",
-        title: "Save Failed",
-        message: err.message || "Failed to save machine details.",
+        title: "Selection Failed",
+        message: err.message || "Could not bind selected printer.",
       });
-      addLog("ERROR", `Failed to save machine details: ${err.message}`);
+    } finally {
+      setLoadingPrinters(false);
+    }
+  };
+
+  // Run REAL Black & White Test Print via Electron Windows Spooler
+  const handleTestPrint = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.runTestPrint) {
+      setModalNotice({
+        isOpen: true,
+        type: "error",
+        title: "Desktop Spooler Required",
+        message: "Real Windows Print Spooler test printing is only supported inside the PrintMart Electron Kiosk App.",
+      });
+      return;
+    }
+
+    setTestPrinting(true);
+    try {
+      const res = await kioskApi.runTestPrint(nameInput || machineName);
+      await refreshHardwareTelemetry();
+      if (res?.success) {
+        const extra = res.savedOutputPath
+          ? `\n\nVirtual port detected (${res.printerName}). Output saved to:\n${res.savedOutputPath}`
+          : "";
+        setModalNotice({
+          isOpen: true,
+          type: "success",
+          title: "B&W Test Page Spooled",
+          message: `Black & White diagnostic test page sent to "${res.printerName}"${res.spoolerJobId ? ` (Spooler Job #${res.spoolerJobId})` : ""}.${extra}`,
+        });
+      } else {
+        setModalNotice({
+          isOpen: true,
+          type: "error",
+          title: "Test Print Failed",
+          message: res?.error || "Printer rejected the test print job.",
+        });
+      }
+    } catch (err: any) {
+      setModalNotice({
+        isOpen: true,
+        type: "error",
+        title: "Spooler Error",
+        message: err.message || "Failed to send test print.",
+      });
+    } finally {
+      setTestPrinting(false);
+    }
+  };
+
+  // Reset Real Windows Print Spooler
+  const handleResetPrinter = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.resetSpooler) {
+      setModalNotice({
+        isOpen: true,
+        type: "error",
+        title: "Desktop Spooler Required",
+        message: "Spooler control requires the PrintMart Electron Kiosk App.",
+      });
+      return;
+    }
+    setResettingSpooler(true);
+    try {
+      const res = await kioskApi.resetSpooler();
+      if (res?.telemetry) setPrinterData(res.telemetry);
+      await refreshHardwareTelemetry();
+      setModalNotice({
+        isOpen: true,
+        type: "success",
+        title: "Spooler Refreshed",
+        message: `Checked Windows Print Spooler (${res?.clearedErrorJobs || 0} stuck/error jobs cleared). Current state: ${res?.telemetry?.printerState || "READY"}.`,
+      });
+    } catch (err: any) {
+      setModalNotice({
+        isOpen: true,
+        type: "error",
+        title: "Reset Failed",
+        message: err.message || "Failed to reset spooler.",
+      });
+    } finally {
+      setResettingSpooler(false);
+    }
+  };
+
+  // Cancel Real Windows Spooler Queue Job
+  const handleCancelSpoolerJob = async (printerName: string, jobId: number) => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.cancelSpoolerJob) return;
+    const res = await kioskApi.cancelSpoolerJob(printerName, jobId);
+    if (!res?.success) {
+      setModalNotice({
+        isOpen: true,
+        type: "error",
+        title: "Cancel Failed",
+        message: res?.error || "Could not cancel spooler job.",
+      });
+    }
+    await refreshHardwareTelemetry();
+  };
+
+  // Save Backend Server URL in Electron
+  const handleSaveServerUrl = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.setServerUrl || !serverUrlInput.trim()) return;
+    setSavingServerUrl(true);
+    try {
+      const res = await kioskApi.setServerUrl(serverUrlInput.trim());
+      if (res?.success) {
+        setServerUrlInput(res.serverUrl);
+        setModalNotice({
+          isOpen: true,
+          type: "success",
+          title: "Server URL Updated",
+          message: `Electron agent connected to ${res.serverUrl}`,
+        });
+      }
+    } finally {
+      setSavingServerUrl(false);
     }
   };
 
@@ -192,7 +396,7 @@ export function ConfigPanelScreen({
           isOpen: true,
           type: "error",
           title: "No Machines Found",
-          message: "No vending machines found in the database. Please create one in Admin Panel first.",
+          message: "No vending machines found in the database.",
         });
         return;
       }
@@ -214,6 +418,7 @@ export function ConfigPanelScreen({
         setLocationInput(matchedMachine.location || "Campus");
 
         onUpdateMachine(matchedMachine.machineId, matchedMachine.name || "Kiosk Machine");
+        localStorage.setItem("kiosk_pair_code", matchedMachine.pairCode || code);
         localStorage.setItem("kiosk_machine_id", matchedMachine.machineId);
         localStorage.setItem("kiosk_machine_name", matchedMachine.name || "Kiosk Machine");
 
@@ -223,14 +428,14 @@ export function ConfigPanelScreen({
           title: "Paired Successfully",
           message: `This terminal is now paired with "${matchedMachine.name}" (${matchedMachine.machineId}).`,
         });
-        addLog("SUCCESS", `Kiosk paired with machine: ${matchedMachine.name} (Code: ${code})`);
+        addLog("SUCCESS", `Kiosk paired with machine: ${matchedMachine.name} (${matchedMachine.machineId})`);
         setPairCodeInput("");
       } else {
         setModalNotice({
           isOpen: true,
           type: "error",
           title: "Invalid Pair Code",
-          message: "The entered code does not match any registered machine. Please verify the code in Admin -> Vending Machines.",
+          message: "The entered code does not match any registered machine.",
         });
         addLog("WARNING", `Failed pairing attempt with code: ${code}`);
       }
@@ -245,13 +450,15 @@ export function ConfigPanelScreen({
     }
   };
 
-  // Clear / Remove Remote Overlay from this terminal
+  // Clear / Remove Remote Overlay
   const handleClearOverlay = async () => {
     try {
-      await set(ref(database, `overlays/machines/${currentId}`), {
-        active: false,
-        updatedAt: Date.now(),
-      });
+      if (currentId) {
+        await set(ref(database, `overlays/machines/${currentId}`), {
+          active: false,
+          updatedAt: Date.now(),
+        });
+      }
       await set(ref(database, "overlays/global"), {
         active: false,
         updatedAt: Date.now(),
@@ -260,9 +467,9 @@ export function ConfigPanelScreen({
         isOpen: true,
         type: "success",
         title: "Overlay Removed",
-        message: "Remote overlay has been removed. Terminal will return to customer OTP screen on exit.",
+        message: "Remote overlay has been removed.",
       });
-      addLog("SUCCESS", "Manual override: Remote overlay removed by staff.");
+      addLog("SUCCESS", "Remote overlay removed by staff.");
     } catch (err: any) {
       setModalNotice({
         isOpen: true,
@@ -270,80 +477,24 @@ export function ConfigPanelScreen({
         title: "Clear Failed",
         message: err.message || "Failed to remove overlay",
       });
-      addLog("ERROR", `Failed to remove overlay: ${err.message}`);
     }
   };
 
-  const addLog = (level: "INFO" | "SUCCESS" | "WARNING" | "ERROR", message: string) => {
-    const newEntry: LogEntry = {
-      id: String(Date.now()),
-      timestamp: new Date().toLocaleTimeString(),
-      level,
-      message,
-    };
-    setLogs((prev) => [newEntry, ...prev]);
-  };
+  const isPrinterOnline = printerData.connection === "ONLINE" &&
+    printerData.printerState !== "ERROR" &&
+    printerData.printerState !== "OUT_OF_PAPER" &&
+    printerData.printerState !== "PAPER_JAM";
 
-  // Run Test Print simulation
-  const handleTestPrint = async () => {
-    setTestPrinting(true);
-    addLog("INFO", "Starting diagnostic test print spool...");
-
-    setTimeout(async () => {
-      try {
-        const newPaper = Math.max(0, (printerData.paperPercentage || 92) - 1);
-        setPrinterData((prev: any) => ({
-          ...prev,
-          paperPercentage: newPaper,
-        }));
-        await update(ref(database, `machinePrinterStatus/${currentId}`), {
-          paperPercentage: newPaper,
-          updatedAt: Date.now(),
-        });
-      } catch {}
-
-      addLog("SUCCESS", "Test print completed successfully. 1 test page dispensed.");
-      setTestPrinting(false);
-      setModalNotice({
-        isOpen: true,
-        type: "success",
-        title: "Test Page Dispensed",
-        message: "Diagnostic print spool completed successfully. Laser engine verified.",
-      });
-    }, 2000);
-  };
-
-  // Reset printer
-  const handleResetPrinter = async () => {
-    addLog("INFO", "Resetting print spooler service...");
-    try {
-      await update(ref(database, `machinePrinterStatus/${currentId}`), {
-        printerState: "READY",
-        paperStatus: "OK",
-        updatedAt: Date.now(),
-      });
-      setPrinterData((prev: any) => ({ ...prev, printerState: "READY", paperStatus: "OK" }));
-      addLog("SUCCESS", "Spooler state reset to READY.");
-      setModalNotice({
-        isOpen: true,
-        type: "success",
-        title: "Spooler Reset",
-        message: "Printer spooler service has been reset to READY state.",
-      });
-    } catch (err: any) {
-      addLog("ERROR", `Failed to reset printer: ${err.message}`);
-      setModalNotice({
-        isOpen: true,
-        type: "error",
-        title: "Reset Failed",
-        message: `Failed to reset printer spooler: ${err.message}`,
-      });
-    }
-  };
+  const filteredJobs = printJobs.filter((j) => {
+    if (jobFilter === "kiosk") return j.machineId === currentId;
+    if (jobFilter === "paid") return j.payment?.status === "PAID" && j.printing?.status !== "COMPLETED";
+    if (jobFilter === "completed") return j.printing?.status === "COMPLETED" || j.printing?.status === "FAILED";
+    return true;
+  });
 
   return (
     <div className="min-h-screen flex flex-col bg-[#fbf9f3] text-neutral-900 selection:bg-yellow-200 selection:text-neutral-900 relative overflow-x-hidden select-none font-sans">
-      {/* ── Signature Honey-Golden Header (Matching AppNavbar) ── */}
+      {/* ── Signature Honey-Golden Header ── */}
       <header className="sticky top-0 z-50 bg-gradient-to-b from-[#f7d968] via-[#f8dc72] to-[#fae07c] backdrop-blur-md border-b border-amber-300/30 px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between shadow-2xs">
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-neutral-900 text-white flex items-center justify-center shadow-xs shrink-0 border-0">
@@ -354,15 +505,19 @@ export function ConfigPanelScreen({
               Print<span className="text-[#0c831f]">Mart</span> Diagnostics
             </span>
             <span className="text-[10px] font-semibold text-neutral-700 leading-none">
-              Terminal Setup & Telemetry
+              {hasElectron ? "Electron Spooler Connected" : "Web Preview Mode"}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="hidden sm:flex items-center gap-2 bg-white/70 px-3 py-1 rounded-full border-0 text-xs font-semibold text-neutral-800 shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-[#0c831f] animate-pulse" />
-            <span>ID: {currentId}</span>
+        <div className="flex items-center gap-2.5">
+          <div className="hidden sm:flex items-center gap-2 bg-white/75 px-3 py-1 rounded-full text-xs font-semibold text-neutral-800 shadow-2xs">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                isPrinterOnline ? "bg-[#0c831f] animate-pulse" : "bg-rose-500"
+              }`}
+            />
+            <span>{printerData.connection || "DISCONNECTED"}</span>
           </div>
 
           <button
@@ -376,70 +531,523 @@ export function ConfigPanelScreen({
         </div>
       </header>
 
-      {/* ── Top Aura & Delicate SVG Guilloché Curves (Matching Homepage) ── */}
       <GuillocheAura />
 
-      {/* ── Main Diagnostics Workspace ── */}
-      <main className="flex-1 w-full max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 z-10 relative space-y-5">
-        
-        {/* Title Row */}
+      <main className="flex-1 w-full max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 z-10 relative space-y-5 overflow-y-auto">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight">
-              Terminal Configuration & Diagnostics
+              Terminal Configuration &amp; Real Spooler Diagnostics
             </h1>
             <p className="text-xs text-neutral-500 mt-0.5">
-              Terminal: <strong className="text-neutral-800">{nameInput}</strong> • ID: <code className="font-mono bg-neutral-100 px-1.5 py-0.5 rounded text-[11px]">{currentId}</code>
+              Terminal: <strong className="text-neutral-800">{nameInput}</strong> • ID:{" "}
+              <code className="font-mono bg-neutral-100 px-1.5 py-0.5 rounded text-[11px]">
+                {currentId || "UNPAIRED"}
+              </code>
             </p>
           </div>
         </div>
 
-        {/* ── Segmented Tabs (Clean Soft Pill Container, No Borders) ── */}
-        <div className="bg-neutral-200/70 p-1 rounded-2xl flex gap-1 border-0">
+        {/* ── Segmented Tabs ── */}
+        <div className="bg-neutral-200/70 p-1 rounded-2xl flex gap-1 border-0 overflow-x-auto">
           <button
             type="button"
-            onClick={() => setActiveTab("identity")}
-            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer border-0 ${
-              activeTab === "identity"
-                ? "bg-white text-neutral-900 shadow-xs"
-                : "text-neutral-600 hover:text-neutral-900"
+            onClick={() => setActiveTab("hardware")}
+            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer border-0 whitespace-nowrap ${
+              activeTab === "hardware" ? "bg-white text-neutral-900 shadow-xs" : "text-neutral-600 hover:text-neutral-900"
             }`}
           >
-            <Sliders className="w-4 h-4 text-[#0c831f]" />
-            <span>Identity & Pairing</span>
+            <Printer className="w-4 h-4 text-[#0c831f]" />
+            <span>Printer &amp; Spooler</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTab("hardware")}
-            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer border-0 ${
-              activeTab === "hardware"
-                ? "bg-white text-neutral-900 shadow-xs"
-                : "text-neutral-600 hover:text-neutral-900"
+            onClick={() => setActiveTab("jobs")}
+            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer border-0 whitespace-nowrap ${
+              activeTab === "jobs" ? "bg-white text-neutral-900 shadow-xs" : "text-neutral-600 hover:text-neutral-900"
             }`}
           >
-            <Printer className="w-4 h-4 text-[#0c831f]" />
-            <span>Hardware Telemetry</span>
+            <ListChecks className="w-4 h-4 text-[#0c831f]" />
+            <span>Print Jobs ({printJobs.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("identity")}
+            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer border-0 whitespace-nowrap ${
+              activeTab === "identity" ? "bg-white text-neutral-900 shadow-xs" : "text-neutral-600 hover:text-neutral-900"
+            }`}
+          >
+            <Sliders className="w-4 h-4 text-[#0c831f]" />
+            <span>Identity &amp; Pairing</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab("logs")}
-            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer border-0 ${
-              activeTab === "logs"
-                ? "bg-white text-neutral-900 shadow-xs"
-                : "text-neutral-600 hover:text-neutral-900"
+            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer border-0 whitespace-nowrap ${
+              activeTab === "logs" ? "bg-white text-neutral-900 shadow-xs" : "text-neutral-600 hover:text-neutral-900"
             }`}
           >
             <Activity className="w-4 h-4 text-[#0c831f]" />
-            <span>Event Logs ({logs.length})</span>
+            <span>Logs ({logs.length})</span>
           </button>
         </div>
 
-        {/* ════ TAB 1: MACHINE IDENTITY & PAIRING ════ */}
+        {/* ════ TAB 1: REAL PRINTER & SPOOLER TELEMETRY ════ */}
+        {activeTab === "hardware" && (
+          <div className="space-y-4 animate-in fade-in duration-150">
+            {/* Live Printer Connection Card */}
+            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-neutral-100">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-bold text-base text-neutral-900">
+                      Windows Print Spooler Connection
+                    </h2>
+                    {printerData.isVirtual && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800">
+                        Virtual Port
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-neutral-600 mt-0.5 font-medium">
+                    Active Printer: <strong className="text-neutral-900">{printerData.printerName}</strong>
+                  </p>
+                  {printerData.driverName && (
+                    <p className="text-[11px] text-neutral-400 font-mono mt-0.5">
+                      Driver: {printerData.driverName} • Port: {printerData.portName || "N/A"}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 self-start sm:self-auto">
+                  <span
+                    className={`inline-flex items-center gap-1.5 text-xs font-bold uppercase px-3 py-1.5 rounded-full ${
+                      isPrinterOnline
+                        ? "bg-emerald-50 text-[#0c831f]"
+                        : "bg-rose-50 text-rose-700"
+                    }`}
+                  >
+                    {isPrinterOnline ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {printerData.connection} • {printerData.printerState}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              {!hasElectron && (
+                <div className="p-3.5 rounded-xl bg-amber-50 text-amber-900 text-xs flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    Running in browser preview mode. Launch the <strong>PrintMart Electron Kiosk Desktop App</strong> on Windows to connect directly to physical USB/Network printers and the Windows Print Spooler.
+                  </span>
+                </div>
+              )}
+
+              {/* Real Telemetry Readings Grid (Zero Fake Values) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    Connection Status
+                  </span>
+                  <span
+                    className={`text-sm font-extrabold ${
+                      printerData.connection === "ONLINE" ? "text-[#0c831f]" : "text-rose-600"
+                    }`}
+                  >
+                    {printerData.connection || "DISCONNECTED"}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    Paper Status
+                  </span>
+                  <span
+                    className={`text-sm font-extrabold ${
+                      printerData.paperStatus === "OK"
+                        ? "text-[#0c831f]"
+                        : printerData.paperStatus === "EMPTY"
+                        ? "text-rose-600"
+                        : "text-neutral-600"
+                    }`}
+                  >
+                    {printerData.paperStatus === "OK"
+                      ? "OK (Ready)"
+                      : printerData.paperStatus === "EMPTY"
+                      ? "OUT OF PAPER"
+                      : "Not Reported"}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    Toner / Ink Sensor
+                  </span>
+                  <span className="text-xs font-bold text-neutral-800 block">
+                    {printerData.printerState === "TONER_LOW"
+                      ? "LOW TONER ALERT"
+                      : printerData.tonerLevels?.blackPercent != null
+                      ? `Black: ${printerData.tonerLevels.blackPercent}%`
+                      : "Not Exposed by Driver"}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    OS Spooler Queue
+                  </span>
+                  <span className="text-sm font-extrabold text-neutral-900">
+                    {spoolerQueue.length} Active {spoolerQueue.length === 1 ? "Job" : "Jobs"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Driver Capabilities Row */}
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700 font-semibold">
+                  Spooler Service: {printerData.spoolerServiceRunning === true ? "Running" : printerData.spoolerServiceRunning === false ? "Stopped" : "N/A"}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700 font-semibold">
+                  Color Mode: {printerData.supportsColor ? "Color + B&W" : "Monochrome (B&W)"}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700 font-semibold">
+                  Duplex: {printerData.supportsDuplex ? "Supported" : "Single-Sided"}
+                </span>
+                {printerData.updatedAt && (
+                  <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-500 font-mono text-[11px] ml-auto">
+                    Updated: {new Date(printerData.updatedAt).toLocaleTimeString()}
+                  </span>
+                )}
+              </div>
+
+              {/* Hardware Actions */}
+              <div className="pt-2 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={handleTestPrint}
+                  disabled={testPrinting || !hasElectron}
+                  className="py-2.5 px-5 bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold rounded-xl text-xs sm:text-sm flex items-center gap-2 shadow-xs transition-all active:scale-98 disabled:opacity-50 cursor-pointer border-0"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>{testPrinting ? "Spooling B&W Test Page..." : "Test Print Page (Black & White)"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleResetPrinter}
+                  disabled={resettingSpooler || !hasElectron}
+                  className="py-2.5 px-4 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all active:scale-95 disabled:opacity-50 cursor-pointer border-0"
+                >
+                  <RotateCcw className="w-4 h-4 text-neutral-600" />
+                  <span>{resettingSpooler ? "Resetting..." : "Reset Spooler"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={refreshHardwareTelemetry}
+                  disabled={loadingPrinters || !hasElectron}
+                  className="py-2.5 px-4 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all active:scale-95 disabled:opacity-50 cursor-pointer border-0 ml-auto"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? "animate-spin" : ""}`} />
+                  <span>Refresh Status</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Connected Windows Printers Discovery List */}
+            {hasElectron && (
+              <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-bold text-sm text-neutral-900">
+                      Detected Windows Printers ({installedPrinters.length})
+                    </h3>
+                    <p className="text-xs text-neutral-500">
+                      Select the physical printer connected to this kiosk terminal
+                    </p>
+                  </div>
+                </div>
+
+                {installedPrinters.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
+                    No printers detected in Windows Print Spooler. Connect a printer via USB or network and click Refresh Status.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {installedPrinters.map((pr) => {
+                      const isSelected = pr.name === printerData.printerName;
+                      const online = pr.connection === "ONLINE";
+                      return (
+                        <div
+                          key={pr.name}
+                          className={`p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all ${
+                            isSelected
+                              ? "bg-emerald-50/70 ring-1 ring-[#0c831f]/40"
+                              : "bg-neutral-50 hover:bg-neutral-100/80"
+                          }`}
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs sm:text-sm font-bold text-neutral-900 truncate">
+                                {pr.name}
+                              </span>
+                              {pr.isDefault && (
+                                <span className="text-[10px] font-bold bg-neutral-200 text-neutral-700 px-1.5 py-0.5 rounded">
+                                  OS Default
+                                </span>
+                              )}
+                              {pr.isVirtual && (
+                                <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                  Virtual
+                                </span>
+                              )}
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                  online ? "bg-emerald-100 text-[#0c831f]" : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                {pr.connection} ({pr.printerState})
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-neutral-500 font-mono truncate">
+                              Port: {pr.portName} • Driver: {pr.driverName} • {pr.supportsDuplex ? "Duplex" : "Simplex"}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleSelectPrinter(pr.name)}
+                            disabled={isSelected || loadingPrinters}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 cursor-pointer border-0 transition-all ${
+                              isSelected
+                                ? "bg-[#0c831f] text-white cursor-default"
+                                : "bg-neutral-900 hover:bg-neutral-800 text-white active:scale-95"
+                            }`}
+                          >
+                            {isSelected ? "Active Printer" : "Connect Printer"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ════ TAB 2: REAL PRINT JOBS & WINDOWS SPOOLER QUEUE ════ */}
+        {activeTab === "jobs" && (
+          <div className="space-y-4 animate-in fade-in duration-150">
+            {/* Live Windows OS Spooler Queue */}
+            {hasElectron && (
+              <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="font-bold text-sm sm:text-base text-neutral-900">
+                      Windows OS Print Spooler Queue ({spoolerQueue.length})
+                    </h2>
+                    <p className="text-xs text-neutral-500">
+                      Real jobs currently queued or printing in Windows Print Spooler
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={refreshHardwareTelemetry}
+                    className="px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer border-0"
+                  >
+                    <RotateCw className={`w-3.5 h-3.5 ${loadingPrinters ? "animate-spin" : ""}`} />
+                    <span>Refresh Queue</span>
+                  </button>
+                </div>
+
+                {spoolerQueue.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-neutral-50 text-xs text-neutral-500 text-center">
+                    Windows Print Spooler queue is empty (no pending OS jobs).
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {spoolerQueue.map((qj) => (
+                      <div
+                        key={`${qj.printerName}-${qj.id}`}
+                        className="p-3 rounded-xl bg-neutral-50 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-neutral-800">#{qj.id}</span>
+                            <span className="font-bold text-neutral-900 truncate">{qj.documentName}</span>
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+                              {qj.jobStatus || "Spooling"}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 font-mono">
+                            Printer: {qj.printerName} • Pages: {qj.pagesPrinted}/{qj.totalPages}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCancelSpoolerJob(qj.printerName, qj.id)}
+                          className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] cursor-pointer border-0 shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Real PrintMart Print Jobs */}
+            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-bold text-base text-neutral-900">
+                    Real Print Jobs ({filteredJobs.length})
+                  </h2>
+                  <p className="text-xs text-neutral-500">
+                    Live jobs from PrintMart Cloud synced in real time
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {[
+                    { id: "all", label: "All" },
+                    { id: "kiosk", label: "This Kiosk" },
+                    { id: "paid", label: "Paid / Pending" },
+                    { id: "completed", label: "Completed / Failed" },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setJobFilter(f.id as any)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border-0 transition-colors ${
+                        jobFilter === f.id
+                          ? "bg-neutral-900 text-white"
+                          : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredJobs.length === 0 ? (
+                <div className="p-6 rounded-xl bg-neutral-50 text-center text-xs text-neutral-500">
+                  No real print jobs matching this filter.
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                  {filteredJobs.map((job) => {
+                    const pStatus = job.printing?.status || "QUEUED";
+                    const payStatus = job.payment?.status || "PENDING";
+                    const isPaid = payStatus === "PAID";
+                    const isDone = pStatus === "COMPLETED";
+                    const isFailed = pStatus === "FAILED";
+                    const isColor = String(job.configuration?.colorMode || "").toLowerCase() === "color";
+
+                    return (
+                      <div
+                        key={job.jobId}
+                        className="p-3.5 rounded-xl bg-neutral-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <code className="text-[11px] font-mono font-bold text-neutral-800 bg-neutral-200/70 px-1.5 py-0.5 rounded">
+                              {job.jobId}
+                            </code>
+                            <span className="text-xs font-bold text-neutral-900 truncate max-w-[240px]">
+                              {job.documentName || "Document.pdf"}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                isPaid ? "bg-emerald-100 text-[#0c831f]" : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {payStatus}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                isDone
+                                  ? "bg-emerald-100 text-[#0c831f]"
+                                  : isFailed
+                                  ? "bg-rose-100 text-rose-700"
+                                  : "bg-sky-100 text-sky-800"
+                              }`}
+                            >
+                              {pStatus}
+                            </span>
+                          </div>
+
+                          <p className="text-[11px] text-neutral-600">
+                            {isColor ? "Color" : "B&W"} •{" "}
+                            {job.configuration?.simplexDuplex === "duplex" ? "Duplex" : "Simplex"} •{" "}
+                            {job.configuration?.totalPagesToPrint || 1} pages × {job.configuration?.copies || 1} copies
+                            {job.printing?.spoolerJobId ? ` • Spooler #${job.printing.spoolerJobId}` : ""}
+                            {job.machineId ? ` • Machine: ${job.machineId}` : ""}
+                          </p>
+
+                          {job.printing?.failureReason && (
+                            <p className="text-[11px] text-rose-600 font-semibold">
+                              Error: {job.printing.failureReason}
+                            </p>
+                          )}
+
+                          <p className="text-[10px] text-neutral-400 font-mono">
+                            Customer: {job.customerName || job.userId} • Created:{" "}
+                            {job.createdAt ? new Date(job.createdAt).toLocaleString() : "N/A"}
+                          </p>
+                        </div>
+
+                        {hasElectron && isPaid && onTriggerPrintJob && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const docs =
+                                Array.isArray(job.documents) && job.documents.length > 0
+                                  ? job.documents
+                                  : [
+                                      {
+                                        documentId: job.documentId,
+                                        documentName: job.documentName || "Document.pdf",
+                                        pageCount: job.configuration?.totalPagesToPrint || 1,
+                                      },
+                                    ];
+                              onTriggerPrintJob({
+                                jobId: job.jobId,
+                                documentId: job.documentId,
+                                documentName: job.documentName,
+                                documents: docs,
+                                configuration: job.configuration,
+                              });
+                            }}
+                            className="px-3 py-1.5 bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-bold rounded-xl flex items-center gap-1.5 cursor-pointer border-0 shrink-0 active:scale-95"
+                          >
+                            <Play className="w-3 h-3 text-emerald-400" />
+                            <span>{isDone ? "Reprint" : "Spool & Print"}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ════ TAB 3: MACHINE IDENTITY & PAIRING ════ */}
         {activeTab === "identity" && (
           <div className="space-y-4 animate-in fade-in duration-150">
-            {/* Machine Identity Card (Strictly Read-Only, Controlled by Admin) */}
             <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
                 <div>
@@ -448,43 +1056,37 @@ export function ConfigPanelScreen({
                     Vending Machine Identity
                   </h2>
                   <p className="text-xs text-neutral-500 mt-0.5">
-                    Terminal name, location, and parameters are centrally controlled by the Admin Panel
+                    Terminal name, location, and parameters are controlled by Admin Panel
                   </p>
                 </div>
-                <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg">
                   Controlled by Admin
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="bg-neutral-50 p-3.5 rounded-xl border border-neutral-200/60 space-y-1">
+                <div className="bg-neutral-50 p-3.5 rounded-xl space-y-1">
                   <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
                     Vending Machine Name
                   </span>
-                  <p className="text-sm font-extrabold text-neutral-900">
-                    {nameInput || machineName}
-                  </p>
+                  <p className="text-sm font-extrabold text-neutral-900">{nameInput || machineName}</p>
                 </div>
 
-                <div className="bg-neutral-50 p-3.5 rounded-xl border border-neutral-200/60 space-y-1">
+                <div className="bg-neutral-50 p-3.5 rounded-xl space-y-1">
                   <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
                     Physical Campus Location
                   </span>
-                  <p className="text-sm font-semibold text-neutral-800">
-                    {locationInput || "Ground Floor, Central Library"}
-                  </p>
+                  <p className="text-sm font-semibold text-neutral-800">{locationInput}</p>
                 </div>
 
-                <div className="bg-neutral-50 p-3.5 rounded-xl border border-neutral-200/60 space-y-1">
+                <div className="bg-neutral-50 p-3.5 rounded-xl space-y-1">
                   <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
                     Assigned Machine ID
                   </span>
-                  <p className="text-xs font-mono font-bold text-neutral-800">
-                    {currentId}
-                  </p>
+                  <p className="text-xs font-mono font-bold text-neutral-800">{currentId || "UNPAIRED"}</p>
                 </div>
 
-                <div className="bg-neutral-50 p-3.5 rounded-xl border border-neutral-200/60 space-y-1">
+                <div className="bg-neutral-50 p-3.5 rounded-xl space-y-1">
                   <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
                     Startup Pairing Mode
                   </span>
@@ -494,29 +1096,20 @@ export function ConfigPanelScreen({
                 </div>
               </div>
 
-              <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-200/60 text-xs text-amber-900 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <span>
-                  Machine display name and physical location cannot be modified from the kiosk. Use the Admin Dashboard (Vending Machines) to update terminal identity.
-                </span>
-              </div>
-
               {onUnpair && (
                 <div className="flex items-center justify-between pt-2 border-t border-neutral-100">
-                  <span className="text-xs text-neutral-500">Need to link this terminal to a different machine?</span>
+                  <span className="text-xs text-neutral-500">Unlink this terminal from current machine?</span>
                   <button
                     type="button"
                     onClick={() => {
-                      if (confirm("Are you sure you want to unpair this terminal? It will require entering a pair code to reactivate.")) {
-                        if (typeof window !== "undefined") {
-                          localStorage.removeItem("kiosk_pair_code");
-                          localStorage.removeItem("kiosk_machine_id");
-                          localStorage.removeItem("kiosk_machine_name");
-                        }
+                      if (confirm("Are you sure you want to unpair this terminal?")) {
+                        localStorage.removeItem("kiosk_pair_code");
+                        localStorage.removeItem("kiosk_machine_id");
+                        localStorage.removeItem("kiosk_machine_name");
                         onUnpair();
                       }
                     }}
-                    className="py-2 px-3.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all border border-rose-200 cursor-pointer"
+                    className="py-2 px-3.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all cursor-pointer border-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Unpair Terminal</span>
@@ -525,55 +1118,81 @@ export function ConfigPanelScreen({
               )}
             </div>
 
-            {/* Pair Code Login Card */}
-            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
-              <div className="pb-1">
+            {/* Electron Server Endpoint Configuration */}
+            {hasElectron && (
+              <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-3">
                 <div className="flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-[#0c831f]" />
-                  <h2 className="font-bold text-base text-neutral-900">
-                    Pair Terminal with Admin Code
-                  </h2>
+                  <Server className="w-4 h-4 text-[#0c831f]" />
+                  <h2 className="font-bold text-base text-neutral-900">Backend Server Endpoint</h2>
                 </div>
-                <p className="text-xs text-neutral-500 mt-0.5">
-                  Enter the 6-digit Pair Code from the Admin Vending Machines panel to automatically link this terminal
-                </p>
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    value={serverUrlInput}
+                    onChange={(e) => setServerUrlInput(e.target.value)}
+                    placeholder="https://itsprintmart.vercel.app or http://localhost:3000"
+                    className="flex-1 text-xs font-mono px-3.5 py-2.5 rounded-xl bg-neutral-100 border-0 focus:outline-none focus:ring-2 focus:ring-[#0c831f] focus:bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveServerUrl}
+                    disabled={savingServerUrl}
+                    className="py-2.5 px-4 bg-neutral-900 hover:bg-neutral-800 text-white font-semibold rounded-xl text-xs cursor-pointer border-0 shrink-0"
+                  >
+                    {savingServerUrl ? "Saving..." : "Save Endpoint"}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="text-neutral-500">Presets:</span>
+                  <button
+                    type="button"
+                    onClick={() => setServerUrlInput("http://localhost:3000")}
+                    className="px-2 py-0.5 rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-mono cursor-pointer border-0"
+                  >
+                    http://localhost:3000
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setServerUrlInput("https://itsprintmart.vercel.app")}
+                    className="px-2 py-0.5 rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-mono cursor-pointer border-0"
+                  >
+                    https://itsprintmart.vercel.app
+                  </button>
+                </div>
               </div>
+            )}
 
+            {/* Pair Code Card */}
+            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#0c831f]" />
+                <h2 className="font-bold text-base text-neutral-900">Pair Terminal with Admin Code</h2>
+              </div>
               <div className="flex flex-col sm:flex-row gap-3 max-w-md">
                 <input
                   type="text"
                   value={pairCodeInput}
                   onChange={(e) => setPairCodeInput(e.target.value.trim())}
-                  placeholder="Enter 6-Digit Pair Code (e.g. 123456)"
-                  className="flex-1 text-xs sm:text-sm font-mono font-bold tracking-widest px-3.5 py-2.5 rounded-xl bg-neutral-100 border-0 focus:outline-none focus:ring-2 focus:ring-[#0c831f] focus:bg-white transition-all"
+                  placeholder="Enter 6-Digit Pair Code"
+                  className="flex-1 text-xs sm:text-sm font-mono font-bold tracking-widest px-3.5 py-2.5 rounded-xl bg-neutral-100 border-0 focus:outline-none focus:ring-2 focus:ring-[#0c831f] focus:bg-white"
                 />
                 <button
                   type="button"
                   onClick={handlePairWithCode}
-                  className="py-2.5 px-5 bg-neutral-900 hover:bg-neutral-800 text-white font-semibold rounded-xl text-xs sm:text-sm transition-all active:scale-98 shadow-xs cursor-pointer shrink-0 border-0"
+                  className="py-2.5 px-5 bg-neutral-900 hover:bg-neutral-800 text-white font-semibold rounded-xl text-xs sm:text-sm cursor-pointer shrink-0 border-0"
                 >
-                  Verify & Pair
+                  Verify &amp; Pair
                 </button>
               </div>
             </div>
 
-            {/* Remote Overlay Clearance Card */}
+            {/* Remote Overlay Clearance */}
             <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-bold text-sm text-neutral-900">
-                    Display Overlay & Service Mode
-                  </h3>
-                  <p className="text-xs text-neutral-500 mt-0.5">
-                    If this kiosk is showing a maintenance screen or remote overlay, clear it immediately
-                  </p>
-                </div>
-              </div>
-
+              <h3 className="font-bold text-sm text-neutral-900">Display Overlay &amp; Service Mode</h3>
               <button
                 type="button"
                 onClick={handleClearOverlay}
-                className="w-full py-2.5 px-4 bg-rose-50 hover:bg-rose-100 active:bg-rose-200 text-rose-700 font-bold text-xs rounded-xl transition-all cursor-pointer border-0 flex items-center justify-center gap-2"
+                className="w-full py-2.5 px-4 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs rounded-xl transition-all cursor-pointer border-0 flex items-center justify-center gap-2"
               >
                 <Trash2 className="w-4 h-4 text-rose-600" />
                 <span>Clear / Remove Active Overlay from Kiosk</span>
@@ -582,126 +1201,23 @@ export function ConfigPanelScreen({
           </div>
         )}
 
-        {/* ════ TAB 2: PRINTER TELEMETRY & HEALTH ════ */}
-        {activeTab === "hardware" && (
-          <div className="space-y-4 animate-in fade-in duration-150">
-            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-5">
-              <div className="flex items-center justify-between pb-2">
-                <div>
-                  <h2 className="font-bold text-base text-neutral-900">
-                    Hardware & Spooler Telemetry
-                  </h2>
-                  <p className="text-xs text-neutral-500 mt-0.5">
-                    {printerData.printerName || "Kiosk Direct Spooler"}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#0c831f] animate-pulse" />
-                  <span className="text-xs font-semibold text-emerald-800 uppercase bg-emerald-50 px-3 py-1 rounded-full border-0">
-                    {printerData.printerState || "READY"}
-                  </span>
-                </div>
-              </div>
-
-              {/* Paper Level */}
-              <div className="space-y-2 bg-neutral-50 p-4 rounded-xl border-0">
-                <div className="flex justify-between text-xs font-semibold">
-                  <span className="text-neutral-700">Paper Level (Roll / Tray 1)</span>
-                  <span className="text-[#0c831f] font-bold">{printerData.paperPercentage || 92}% OK (~460 Sheets Remaining)</span>
-                </div>
-                <div className="w-full bg-neutral-200 h-2.5 rounded-full overflow-hidden">
-                  <div
-                    className="bg-[#0c831f] h-full rounded-full transition-all duration-500"
-                    style={{ width: `${printerData.paperPercentage || 92}%` }}
-                  />
-                </div>
-              </div>
-
-              {/* Ink & Toner Levels Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-3 rounded-xl bg-neutral-50 border-0 space-y-2">
-                  <div className="flex justify-between text-xs font-semibold">
-                    <span className="text-neutral-800">Black Toner</span>
-                    <span>{printerData.blackInkPercentage || 88}%</span>
-                  </div>
-                  <div className="w-full bg-neutral-200 h-2 rounded-full overflow-hidden">
-                    <div className="bg-neutral-900 h-full rounded-full" style={{ width: `${printerData.blackInkPercentage || 88}%` }} />
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-xl bg-cyan-50/70 border-0 space-y-2">
-                  <div className="flex justify-between text-xs font-semibold">
-                    <span className="text-cyan-900">Cyan</span>
-                    <span>{printerData.cyanInkPercentage || 84}%</span>
-                  </div>
-                  <div className="w-full bg-cyan-200 h-2 rounded-full overflow-hidden">
-                    <div className="bg-cyan-500 h-full rounded-full" style={{ width: `${printerData.cyanInkPercentage || 84}%` }} />
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-xl bg-rose-50/70 border-0 space-y-2">
-                  <div className="flex justify-between text-xs font-semibold">
-                    <span className="text-rose-900">Magenta</span>
-                    <span>{printerData.magentaInkPercentage || 82}%</span>
-                  </div>
-                  <div className="w-full bg-rose-200 h-2 rounded-full overflow-hidden">
-                    <div className="bg-rose-500 h-full rounded-full" style={{ width: `${printerData.magentaInkPercentage || 82}%` }} />
-                  </div>
-                </div>
-
-                <div className="p-3 rounded-xl bg-amber-50/70 border-0 space-y-2">
-                  <div className="flex justify-between text-xs font-semibold">
-                    <span className="text-amber-900">Yellow</span>
-                    <span>{printerData.yellowInkPercentage || 86}%</span>
-                  </div>
-                  <div className="w-full bg-amber-200 h-2 rounded-full overflow-hidden">
-                    <div className="bg-amber-400 h-full rounded-full" style={{ width: `${printerData.yellowInkPercentage || 86}%` }} />
-                  </div>
-                </div>
-              </div>
-
-              {/* Hardware Actions */}
-              <div className="pt-2 flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={handleTestPrint}
-                  disabled={testPrinting}
-                  className="py-2.5 px-5 bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold rounded-xl text-xs sm:text-sm flex items-center gap-2 shadow-xs transition-all active:scale-98 disabled:opacity-50 cursor-pointer border-0"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>{testPrinting ? "Dispensing Test Page..." : "Run Test Print"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleResetPrinter}
-                  className="py-2.5 px-4 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-xs font-semibold rounded-xl flex items-center gap-1.5 shadow-xs transition-all active:scale-95 cursor-pointer border-0"
-                >
-                  <RotateCcw className="w-4 h-4 text-neutral-600" />
-                  <span>Reset Spooler</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ════ TAB 3: DIAGNOSTIC LOGS ════ */}
+        {/* ════ TAB 4: REAL EVENT & SPOOLER LOGS ════ */}
         {activeTab === "logs" && (
           <div className="space-y-4 animate-in fade-in duration-150">
             <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
               <div className="flex items-center justify-between pb-1">
                 <div>
                   <h2 className="font-bold text-base text-neutral-900">
-                    Live Telemetry & Spooler Logs
+                    Real-Time Spooler &amp; Terminal Logs
                   </h2>
                   <p className="text-xs text-neutral-500 mt-0.5">
-                    Real-time spooler events, OTP authentications, and cloud socket status
+                    Live events streamed directly from Windows Print Spooler &amp; Kiosk Agent
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setLogs([])}
-                  className="text-xs font-semibold text-neutral-600 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 px-3 py-1.5 rounded-lg border-0 transition-colors cursor-pointer"
+                  className="text-xs font-semibold text-neutral-600 hover:text-neutral-900 bg-neutral-100 hover:bg-neutral-200 px-3 py-1.5 rounded-lg border-0 cursor-pointer"
                 >
                   Clear Logs
                 </button>
@@ -719,11 +1235,13 @@ export function ConfigPanelScreen({
                       key={log.id}
                       className="p-3 rounded-xl bg-neutral-50 border-0 flex items-start gap-3 text-xs"
                     >
-                      <span className="text-neutral-400 shrink-0 font-mono text-[11px] font-medium">{log.timestamp}</span>
+                      <span className="text-neutral-400 shrink-0 font-mono text-[11px] font-medium">
+                        {log.timestamp}
+                      </span>
                       <span className={`px-2 py-0.5 rounded-md text-[10px] shrink-0 font-mono ${badgeClass}`}>
                         {log.level}
                       </span>
-                      <span className="text-neutral-800 flex-1 font-mono">{log.message}</span>
+                      <span className="text-neutral-800 flex-1 font-mono break-all">{log.message}</span>
                     </div>
                   );
                 })}
@@ -731,10 +1249,8 @@ export function ConfigPanelScreen({
             </div>
           </div>
         )}
-
       </main>
 
-      {/* ── NOTICE MODAL ── */}
       <NoticeModal
         isOpen={modalNotice.isOpen}
         type={modalNotice.type}

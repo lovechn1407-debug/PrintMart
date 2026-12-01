@@ -95,11 +95,25 @@ export async function POST(req: NextRequest) {
 
     await adminDb.ref().update(updates);
 
+    const resolvedDocs =
+      Array.isArray(job.documents) && job.documents.length > 0
+        ? job.documents
+        : [
+            {
+              documentId: job.documentId,
+              documentName: job.documentName || "document.pdf",
+              pageCount: job.configuration?.totalPagesToPrint || 1,
+            },
+          ];
+
     return jsonResponse({
       success: true,
       message: "Print job authorized successfully",
       jobId,
+      machineId,
+      documentId: job.documentId,
       documentName: job.documentName,
+      documents: resolvedDocs,
       configuration: job.configuration,
       preparationStatus: job.preparation?.status,
     }, 200);

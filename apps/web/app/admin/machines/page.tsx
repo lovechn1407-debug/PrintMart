@@ -717,20 +717,24 @@ export default function AdminMachinesPage() {
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
                         <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
+                          <span className="text-neutral-400 block mb-1">Connection</span>
+                          <span className={`font-bold ${printer?.connection === "ONLINE" ? "text-emerald-700" : "text-rose-600"}`}>
+                            {printer?.connection || "DISCONNECTED"}
+                          </span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
                           <span className="text-neutral-400 block mb-1">Printer State</span>
-                          <span className="font-bold text-neutral-800">{printer?.printerState || "READY"}</span>
+                          <span className="font-bold text-neutral-800">{printer?.printerState || "UNKNOWN"}</span>
                         </div>
                         <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
-                          <span className="text-neutral-400 block mb-1">Paper Level</span>
-                          <span className="font-bold text-neutral-800">{printer?.paperPercentage ? `${printer.paperPercentage}%` : "100% OK"}</span>
+                          <span className="text-neutral-400 block mb-1">Paper Status</span>
+                          <span className="font-bold text-neutral-800">{printer?.paperStatus || "NOT_SUPPORTED"}</span>
                         </div>
                         <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
-                          <span className="text-neutral-400 block mb-1">Black Toner</span>
-                          <span className="font-bold text-neutral-800">{printer?.blackInkPercentage ? `${printer.blackInkPercentage}%` : "90%"}</span>
-                        </div>
-                        <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
-                          <span className="text-neutral-400 block mb-1">Color Ink</span>
-                          <span className="font-bold text-neutral-800">{printer?.cyanInkPercentage ? `${printer.cyanInkPercentage}%` : "85%"}</span>
+                          <span className="text-neutral-400 block mb-1">Spooler Queue</span>
+                          <span className="font-bold text-neutral-800">
+                            {typeof printer?.spoolerQueueCount === "number" ? `${printer.spoolerQueueCount} Active` : "0 Active"}
+                          </span>
                         </div>
                       </div>
                     </Card>

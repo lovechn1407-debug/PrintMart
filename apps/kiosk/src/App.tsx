@@ -16,8 +16,23 @@ export default function App() {
   const [activeJob, setActiveJob] = useState<any>(null);
   const [activeOverlay, setActiveOverlay] = useState<MachineOverlay | null>(null);
   const [printerState, setPrinterState] = useState<string>("READY");
+  const [hardwareDisplay, setHardwareDisplay] = useState<string | null>(null);
+  const [paperEmpty, setPaperEmpty] = useState<boolean | null>(null);
+  const [tonerStatus, setTonerStatus] = useState<string>("UNKNOWN");
   const [isCheckingStartup, setIsCheckingStartup] = useState<boolean>(true);
   const [isPaired, setIsPaired] = useState<boolean>(false);
+
+  const applyPrinterTelemetry = (tel: any) => {
+    if (!tel) return;
+    if (tel.connection && tel.connection !== "ONLINE") {
+      setPrinterState(tel.connection);
+    } else if (tel.printerState) {
+      setPrinterState(tel.printerState);
+    }
+    setHardwareDisplay(tel.hardwareDisplay ?? null);
+    setPaperEmpty(typeof tel.paperEmpty === "boolean" ? tel.paperEmpty : null);
+    setTonerStatus(tel.tonerStatus || "UNKNOWN");
+  };
 
   // Sync machineId with Electron Main Process whenever it changes
   useEffect(() => {
@@ -27,28 +42,23 @@ export default function App() {
     }
   }, [machineId]);
 
-  // Listen to real local Electron Windows Spooler telemetry
+  // Listen to real local Electron Windows Spooler telemetry (live background updates)
   useEffect(() => {
     const kioskApi = (window as any).kioskApi;
     if (!kioskApi) return;
 
-    kioskApi.getPrinterStatus?.().then((tel: any) => {
-      if (tel?.connection && tel.connection !== "ONLINE") {
-        setPrinterState(tel.connection);
-      } else if (tel?.printerState) {
-        setPrinterState(tel.printerState);
-      }
-    }).catch(() => {});
+    const refresh = () => {
+      kioskApi.getPrinterStatus?.().then(applyPrinterTelemetry).catch(() => {});
+    };
+    refresh();
 
-    if (kioskApi.onPrinterTelemetry) {
-      return kioskApi.onPrinterTelemetry((tel: any) => {
-        if (tel?.connection && tel.connection !== "ONLINE") {
-          setPrinterState(tel.connection);
-        } else if (tel?.printerState) {
-          setPrinterState(tel.printerState);
-        }
-      });
-    }
+    window.addEventListener("focus", refresh);
+    const unsubTel = kioskApi.onPrinterTelemetry?.(applyPrinterTelemetry);
+
+    return () => {
+      window.removeEventListener("focus", refresh);
+      if (typeof unsubTel === "function") unsubTel();
+    };
   }, []);
 
   // 1. Strict Startup Pairing & Auto-Pair Check
@@ -197,12 +207,7 @@ export default function App() {
     const printerRef = ref(database, `machinePrinterStatus/${machineId}`);
     const unsubPrinter = onValue(printerRef, (snap) => {
       if (snap.exists() && !(window as any).kioskApi) {
-        const val = snap.val();
-        if (val.connection && val.connection !== "ONLINE") {
-          setPrinterState(val.connection);
-        } else if (val.printerState) {
-          setPrinterState(val.printerState);
-        }
+        applyPrinterTelemetry(snap.val());
       }
     });
 
@@ -296,6 +301,9 @@ export default function App() {
           machineId={machineId}
           machineName={machineName}
           printerState={printerState}
+          hardwareDisplay={hardwareDisplay}
+          paperEmpty={paperEmpty}
+          tonerStatus={tonerStatus}
           masterCode={masterCode}
           isPaired={isPaired}
           onPairSuccess={handleTerminalPaired}

@@ -54,6 +54,13 @@ export default function OnlineKioskPage() {
   const [activeOverlay, setActiveOverlay] = useState<MachineOverlay | null>(null);
   const [isCheckingStartup, setIsCheckingStartup] = useState<boolean>(true);
   const [isPaired, setIsPaired] = useState<boolean>(false);
+  const [printerTel, setPrinterTel] = useState<{
+    printerState: string;
+    connection?: string;
+    paperEmpty?: boolean | null;
+    tonerStatus?: string;
+    hardwareDisplay?: string | null;
+  }>({ printerState: "READY" });
 
   // Offline / Connectivity Detection State
   const [isOffline, setIsOffline] = useState<boolean>(() => {
@@ -245,9 +252,27 @@ export default function OnlineKioskPage() {
       }
     });
 
+    const printerStatusRef = ref(database, `machinePrinterStatus/${machineId}`);
+    const unsubPrinterStatus = onValue(printerStatusRef, (snap) => {
+      if (snap.exists()) {
+        const val = snap.val();
+        setPrinterTel({
+          printerState:
+            val.connection && val.connection !== "ONLINE"
+              ? val.connection
+              : val.printerState || "READY",
+          connection: val.connection,
+          paperEmpty: typeof val.paperEmpty === "boolean" ? val.paperEmpty : null,
+          tonerStatus: val.tonerStatus || "UNKNOWN",
+          hardwareDisplay: val.hardwareDisplay || null,
+        });
+      }
+    });
+
     return () => {
       unsubGlobal();
       unsubMachine();
+      unsubPrinterStatus();
     };
   }, [machineId]);
 
@@ -498,6 +523,13 @@ export default function OnlineKioskPage() {
     }
 
     try {
+      if (hardwareBlocker) {
+        setHasError(true);
+        setNoticeMessage(hardwareBlocker.description);
+        setTimeout(() => setDigits([]), 350);
+        return;
+      }
+
       setLoading(true);
       setHasError(false);
 
@@ -587,6 +619,49 @@ export default function OnlineKioskPage() {
     Boolean(remotePopup?.enabled) &&
     Boolean(remotePopup?.updatedAt) &&
     remotePopup!.updatedAt > (dismissedRemotePopupAt || 0);
+
+  // Sticky Hardware Blocker Detection
+  const hardwareBlocker = (() => {
+    if (!isPaired) return null;
+    if (printerTel.printerState === "PAPER_JAM") {
+      return {
+        icon: "wrench",
+        title: "Paper Jam Detected",
+        description: "Paper is jammed inside the printer. Please wait while the jam is cleared.",
+      };
+    }
+    if (printerTel.printerState === "OUT_OF_PAPER" || printerTel.paperEmpty === true) {
+      return {
+        icon: "alert",
+        title: "Paper Tray Empty",
+        description: "Printer is out of paper. Please refill the paper tray to continue printing.",
+      };
+    }
+    if (printerTel.tonerStatus === "EMPTY") {
+      return {
+        icon: "alert",
+        title: "Replace Toner",
+        description: "Printer toner cartridge is empty. Please contact kiosk staff.",
+      };
+    }
+    if (printerTel.printerState === "DISCONNECTED") {
+      return {
+        icon: "alert",
+        title: "Printer Disconnected",
+        description: "Physical printer is disconnected or powered off. Check cable or power.",
+      };
+    }
+    if (printerTel.printerState === "ERROR") {
+      return {
+        icon: "wrench",
+        title: printerTel.hardwareDisplay || "Printer Error",
+        description: printerTel.hardwareDisplay
+          ? `Printer reported "${printerTel.hardwareDisplay}". Resolve the issue to resume printing.`
+          : "Printer hardware error occurred. Please contact kiosk staff.",
+      };
+    }
+    return null;
+  })();
 
   // Render Notice / Alert Popup (Exact shared UI for both Broadcast Popups and Offline Alerts)
   const renderPopupCard = (popup: {
@@ -1025,6 +1100,14 @@ export default function OnlineKioskPage() {
                 description: "No internet connection, try after some time",
                 buttonEnabled: false,
               })}
+
+              {/* ── LIVE PRINTER HARDWARE STICKY POPUP ── */}
+              {!isOffline && hardwareBlocker && renderPopupCard({
+                icon: hardwareBlocker.icon,
+                title: hardwareBlocker.title,
+                description: hardwareBlocker.description,
+                buttonEnabled: false,
+              })}
             </div>
 
             {/* RIGHT: AD AREA (Inside the outer box, with very low gap from top, bottom, and right) */}
@@ -1349,6 +1432,14 @@ export default function OnlineKioskPage() {
               icon: "alert",
               title: "Alert",
               description: "No internet connection, try after some time",
+              buttonEnabled: false,
+            })}
+
+            {/* ── LIVE PRINTER HARDWARE STICKY POPUP ── */}
+            {!isOffline && hardwareBlocker && renderPopupCard({
+              icon: hardwareBlocker.icon,
+              title: hardwareBlocker.title,
+              description: hardwareBlocker.description,
               buttonEnabled: false,
             })}
           </div>

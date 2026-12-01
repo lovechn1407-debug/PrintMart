@@ -510,18 +510,18 @@ function Merge-HardwareTelemetry {
 
   $paperStatus = if ($paperEmpty) { "EMPTY" } else { "OK" }
   $printerState = $Resolved.printerState
-  if ($JobCount -gt 0 -and $Resolved.printerState -eq "PRINTING") {
-    $printerState = "PRINTING"
-  } elseif ($disp -and ($disp -match '(?i)(jam|paper jam)')) {
+  if (($disp -and ($disp -match '(?i)(jam|paper jam)')) -or ($Resolved.printerState -eq "PAPER_JAM")) {
     $printerState = "PAPER_JAM"
   } elseif ($paperEmpty) {
     $printerState = "OUT_OF_PAPER"
   } elseif ($disp -and ($disp -match '(?i)(cover open|fuser|service|drum error|replace toner|toner empty|error)')) {
     $printerState = "ERROR"
-  } elseif ($tonerStatus -eq "LOW") {
-    $printerState = "TONER_LOW"
   } elseif ($UsbProbe.HandleOpened -and -not $UsbProbe.NoError) {
     $printerState = "ERROR"
+  } elseif ($JobCount -gt 0 -and $Resolved.printerState -eq "PRINTING") {
+    $printerState = "PRINTING"
+  } elseif ($tonerStatus -eq "LOW") {
+    $printerState = "TONER_LOW"
   } else {
     $printerState = "READY"
   }

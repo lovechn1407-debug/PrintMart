@@ -24,6 +24,9 @@ interface OtpScreenProps {
   machineId: string;
   machineName: string;
   printerState: string;
+  hardwareDisplay?: string | null;
+  paperEmpty?: boolean | null;
+  tonerStatus?: string;
   masterCode?: string;
   isPaired?: boolean;
   onPairSuccess?: (machine: any) => void;
@@ -58,6 +61,9 @@ export function OtpScreen({
   machineId,
   machineName,
   printerState,
+  hardwareDisplay = null,
+  paperEmpty = null,
+  tonerStatus = "UNKNOWN",
   masterCode = "998877",
   isPaired = true,
   onPairSuccess,
@@ -203,10 +209,62 @@ export function OtpScreen({
     return () => clearInterval(interval);
   }, [adConfig.slides]);
 
+  // Sticky Hardware Blocker Detection (uses existing renderPopupCard sticky overlay UI)
+  const hardwareBlocker = (() => {
+    if (!isPaired) return null;
+    if (printerState === "PAPER_JAM") {
+      return {
+        icon: "wrench",
+        title: "Paper Jam Detected",
+        description: "Paper is jammed inside the printer. Please wait while the jam is cleared.",
+      };
+    }
+    if (printerState === "OUT_OF_PAPER" || paperEmpty === true) {
+      return {
+        icon: "alert",
+        title: "Paper Tray Empty",
+        description: "Printer is out of paper. Please refill the paper tray to continue printing.",
+      };
+    }
+    if (tonerStatus === "EMPTY") {
+      return {
+        icon: "alert",
+        title: "Replace Toner",
+        description: "Printer toner cartridge is empty. Please contact kiosk staff.",
+      };
+    }
+    if (printerState === "DISCONNECTED") {
+      return {
+        icon: "alert",
+        title: "Printer Disconnected",
+        description: "Physical printer is disconnected or powered off. Check cable or power.",
+      };
+    }
+    if (printerState === "ERROR") {
+      return {
+        icon: "wrench",
+        title: hardwareDisplay || "Printer Error",
+        description: hardwareDisplay
+          ? `Printer reported "${hardwareDisplay}". Resolve the issue to resume printing.`
+          : "Printer hardware error occurred. Please contact kiosk staff.",
+      };
+    }
+    return null;
+  })();
+
+  const isHardwareBlocked = Boolean(hardwareBlocker);
+
+  useEffect(() => {
+    if (isHardwareBlocked || isOffline) {
+      setDigits([]);
+      setHasError(false);
+    }
+  }, [isHardwareBlocked, isOffline]);
+
   // Physical keyboard listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isStaffModalOpen || noticeMessage || loading || isSuccess) return;
+      if (isStaffModalOpen || noticeMessage || loading || isSuccess || isOffline || isHardwareBlocked) return;
 
       if (e.key >= "0" && e.key <= "9") {
         if (digits.length < 6) {
@@ -232,10 +290,10 @@ export function OtpScreen({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [digits, isStaffModalOpen, noticeMessage, loading, isSuccess]);
+  }, [digits, isStaffModalOpen, noticeMessage, loading, isSuccess, isOffline, isHardwareBlocked]);
 
   const handleKeyPress = (num: string) => {
-    if (digits.length < 6 && !loading && !isSuccess) {
+    if (digits.length < 6 && !loading && !isSuccess && !isOffline && !isHardwareBlocked) {
       const nextDigits = [...digits, num];
       setDigits(nextDigits);
       setHasError(false);
@@ -776,6 +834,14 @@ export function OtpScreen({
                 description: "No internet connection, try after some time",
                 buttonEnabled: false,
               })}
+
+              {/* ── LIVE PRINTER HARDWARE STICKY POPUP (Out of Paper / Paper Jam / Disconnected / Error) ── */}
+              {!isOffline && hardwareBlocker && renderPopupCard({
+                icon: hardwareBlocker.icon,
+                title: hardwareBlocker.title,
+                description: hardwareBlocker.description,
+                buttonEnabled: false,
+              })}
             </div>
 
             {/* RIGHT: AD AREA (Inside the outer box, with very low gap from top, bottom, and right) */}
@@ -1109,6 +1175,14 @@ export function OtpScreen({
               icon: "alert",
               title: "Alert",
               description: "No internet connection, try after some time",
+              buttonEnabled: false,
+            })}
+
+            {/* ── LIVE PRINTER HARDWARE STICKY POPUP (Out of Paper / Paper Jam / Disconnected / Error) ── */}
+            {!isOffline && hardwareBlocker && renderPopupCard({
+              icon: hardwareBlocker.icon,
+              title: hardwareBlocker.title,
+              description: hardwareBlocker.description,
               buttonEnabled: false,
             })}
           </div>

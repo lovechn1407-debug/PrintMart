@@ -122,25 +122,95 @@ async function reportJobStatus(jobId, payload) {
         console.warn(`Job status report failed for ${jobId}:`, err);
     }
 }
-async function pushHeartbeatNow() {
+let lastStateSignature = "";
+let lastHeartbeatSentAt = 0;
+let isPollingTelemetry = false;
+let bgPollTimer = null;
+function getPrinterBlockerReason(tel) {
+    if (!tel)
+        return null;
+    if (tel.connection !== "ONLINE") {
+        return `Printer "${tel.printerName || "USB Printer"}" is ${tel.connection || "DISCONNECTED"}. Check USB cable or power.`;
+    }
+    if (tel.paperEmpty === true || tel.printerState === "OUT_OF_PAPER") {
+        return "Paper tray is empty (Out of Paper). Please refill paper to print.";
+    }
+    if (tel.printerState === "PAPER_JAM") {
+        return "Paper jam detected in printer. Please clear jam to continue.";
+    }
+    if (tel.tonerStatus === "EMPTY") {
+        return "Toner cartridge is empty (Replace Toner). Contact kiosk staff.";
+    }
+    if (tel.printerState === "ERROR") {
+        return tel.hardwareDisplay
+            ? `Printer error: ${tel.hardwareDisplay}. Contact kiosk staff.`
+            : "Printer hardware error detected. Contact kiosk staff.";
+    }
+    return null;
+}
+async function pollTelemetryLoop(forceHttp = false) {
+    if (isPollingTelemetry)
+        return;
+    isPollingTelemetry = true;
     try {
         const printerStatus = await printerService.getPrinterTelemetry();
         if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send("kiosk:printer-telemetry", printerStatus);
         }
-        if (!CURRENT_MACHINE_ID)
-            return;
-        await fetch(`${SERVER_URL}/api/machine/status`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                machineId: CURRENT_MACHINE_ID,
-                agentVersion: electron_1.app.getVersion() || "1.0.0",
-                printerStatus,
-            }),
-        });
+        const sig = [
+            printerStatus.connection,
+            printerStatus.printerState,
+            printerStatus.paperStatus,
+            printerStatus.paperEmpty,
+            printerStatus.tonerStatus,
+            printerStatus.hardwareDisplay || "",
+        ].join("|");
+        const now = Date.now();
+        const stateChanged = sig !== lastStateSignature;
+        if (stateChanged && lastStateSignature) {
+            pushLog(printerStatus.connection === "ONLINE" &&
+                printerStatus.printerState !== "OUT_OF_PAPER" &&
+                printerStatus.printerState !== "PAPER_JAM" &&
+                printerStatus.printerState !== "ERROR"
+                ? "SUCCESS"
+                : "WARNING", `Printer state updated: ${printerStatus.connection} • ${printerStatus.hardwareDisplay || printerStatus.printerState}`);
+        }
+        if (CURRENT_MACHINE_ID &&
+            (forceHttp || stateChanged || now - lastHeartbeatSentAt >= 15000)) {
+            lastStateSignature = sig;
+            lastHeartbeatSentAt = now;
+            await fetch(`${SERVER_URL}/api/machine/status`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    machineId: CURRENT_MACHINE_ID,
+                    agentVersion: electron_1.app.getVersion() || "1.0.0",
+                    printerStatus,
+                }),
+            });
+        }
+        else if (stateChanged) {
+            lastStateSignature = sig;
+        }
     }
     catch { }
+    finally {
+        isPollingTelemetry = false;
+    }
+}
+async function pushHeartbeatNow() {
+    await pollTelemetryLoop(true);
+}
+function startLiveTelemetryWatcher() {
+    if (bgPollTimer) {
+        clearTimeout(bgPollTimer);
+        bgPollTimer = null;
+    }
+    const tick = async () => {
+        await pollTelemetryLoop(false);
+        bgPollTimer = setTimeout(tick, 2500);
+    };
+    tick();
 }
 function startEmbeddedDistServer() {
     return new Promise((resolve) => {
@@ -240,12 +310,21 @@ electron_1.app.whenReady().then(async () => {
     const initialTelemetry = await printerService.getPrinterTelemetry();
     pushLog(initialTelemetry.connection === "ONLINE" ? "SUCCESS" : "WARNING", `Windows Printer: ${initialTelemetry.printerName} — ${initialTelemetry.connection} (${initialTelemetry.printerState})`);
     await createWindow();
-    pushHeartbeatNow();
-    setInterval(pushHeartbeatNow, 15000);
+    await pushHeartbeatNow();
+    startLiveTelemetryWatcher();
 });
-// Verify OTP
+// Verify OTP (never consume OTP when hardware is blocked: no paper, paper jam, disconnected, error)
 electron_1.ipcMain.handle("kiosk:verify-otp", async (_, otp) => {
     try {
+        const liveTel = await printerService.getPrinterTelemetry();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("kiosk:printer-telemetry", liveTel);
+        }
+        const hwBlock = getPrinterBlockerReason(liveTel);
+        if (hwBlock) {
+            pushLog("WARNING", `OTP verification blocked before consumption: ${hwBlock}`);
+            return { success: false, blockedByHardware: true, error: hwBlock };
+        }
         const res = await fetch(`${SERVER_URL}/api/machine/verify-otp`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -281,11 +360,14 @@ electron_1.ipcMain.handle("kiosk:print-job", async (event, jobId, options) => {
     };
     try {
         const telemetry = await printerService.getPrinterTelemetry();
-        if (telemetry.connection !== "ONLINE") {
-            const errMsg = `Printer "${telemetry.printerName}" is ${telemetry.connection} (${telemetry.printerState}). Check printer connection.`;
-            pushLog("ERROR", `Job ${jobId} aborted: ${errMsg}`);
-            await reportJobStatus(jobId, { printingStatus: "FAILED", failureReason: errMsg });
-            return { success: false, error: errMsg };
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("kiosk:printer-telemetry", telemetry);
+        }
+        const hwBlock = getPrinterBlockerReason(telemetry);
+        if (hwBlock) {
+            pushLog("ERROR", `Job ${jobId} aborted: ${hwBlock}`);
+            await reportJobStatus(jobId, { printingStatus: "FAILED", failureReason: hwBlock });
+            return { success: false, error: hwBlock };
         }
         const docsList = Array.isArray(options?.documents) && options.documents.length > 0
             ? options.documents
@@ -508,6 +590,10 @@ electron_1.ipcMain.handle("kiosk:get-config", () => {
     };
 });
 electron_1.app.on("window-all-closed", () => {
+    if (bgPollTimer) {
+        clearTimeout(bgPollTimer);
+        bgPollTimer = null;
+    }
     if (staticServer) {
         try {
             staticServer.close();

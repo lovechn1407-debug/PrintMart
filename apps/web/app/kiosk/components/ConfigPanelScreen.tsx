@@ -535,47 +535,81 @@ export function ConfigPanelScreen({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
                     Connection Status
                   </span>
-                  <span className={`text-sm font-extrabold ${printerData.connection === "ONLINE" ? "text-[#0c831f]" : "text-rose-600"}`}>
+                  <span className={`text-sm font-extrabold block ${printerData.connection === "ONLINE" ? "text-[#0c831f]" : "text-rose-600"}`}>
                     {printerData.connection || "DISCONNECTED"}
                   </span>
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-                    Paper Status
+                    Paper Empty
                   </span>
                   <span
-                    className={`text-sm font-extrabold ${
-                      printerData.paperStatus === "OK"
-                        ? "text-[#0c831f]"
-                        : printerData.paperStatus === "EMPTY"
+                    className={`text-sm font-extrabold block ${
+                      printerData.paperEmpty === true || printerData.paperStatus === "EMPTY"
                         ? "text-rose-600"
+                        : printerData.paperEmpty === false || printerData.paperStatus === "OK"
+                        ? "text-[#0c831f]"
                         : "text-neutral-600"
                     }`}
                   >
-                    {printerData.paperStatus === "OK"
-                      ? "OK (Ready)"
-                      : printerData.paperStatus === "EMPTY"
-                      ? "OUT OF PAPER"
+                    {printerData.paperEmpty === true || printerData.paperStatus === "EMPTY"
+                      ? "YES (No Paper)"
+                      : printerData.paperEmpty === false || printerData.paperStatus === "OK"
+                      ? "NO (Loaded)"
                       : "Not Reported"}
                   </span>
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-                    Toner / Ink Sensor
+                    Toner / Ink Status
                   </span>
-                  <span className="text-xs font-bold text-neutral-800 block">
-                    {printerData.printerState === "TONER_LOW"
+                  <span
+                    className={`text-sm font-extrabold block ${
+                      printerData.tonerStatus === "EMPTY"
+                        ? "text-rose-600"
+                        : printerData.tonerStatus === "LOW" || printerData.printerState === "TONER_LOW"
+                        ? "text-amber-600"
+                        : printerData.tonerStatus === "OK"
+                        ? "text-[#0c831f]"
+                        : "text-neutral-700"
+                    }`}
+                  >
+                    {printerData.tonerStatus === "EMPTY"
+                      ? "REPLACE TONER"
+                      : printerData.tonerStatus === "LOW" || printerData.printerState === "TONER_LOW"
                       ? "LOW TONER ALERT"
                       : printerData.tonerLevels?.blackPercent != null
-                      ? `Black: ${printerData.tonerLevels.blackPercent}%`
-                      : "Not Exposed by Driver"}
+                      ? `${printerData.tonerLevels.blackPercent}% Left`
+                      : printerData.tonerStatus === "OK"
+                      ? "OK (No Low Alert)"
+                      : "Not Reported"}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    Printer LCD Display
+                  </span>
+                  <span className="text-sm font-extrabold text-neutral-900 block truncate">
+                    {printerData.hardwareDisplay || printerData.printerState || "UNKNOWN"}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    Lifetime Page Count
+                  </span>
+                  <span className="text-sm font-extrabold text-neutral-900 block">
+                    {typeof printerData.lifetimePageCount === "number"
+                      ? `${printerData.lifetimePageCount.toLocaleString()} pages`
+                      : "N/A"}
                   </span>
                 </div>
 
@@ -583,7 +617,7 @@ export function ConfigPanelScreen({
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
                     OS Spooler Queue
                   </span>
-                  <span className="text-sm font-extrabold text-neutral-900">
+                  <span className="text-sm font-extrabold text-neutral-900 block">
                     {spoolerQueue.length} Active {spoolerQueue.length === 1 ? "Job" : "Jobs"}
                   </span>
                 </div>

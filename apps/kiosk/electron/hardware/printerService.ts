@@ -17,6 +17,10 @@ export interface InstalledPrinterInfo {
   connection: "ONLINE" | "OFFLINE" | "DISCONNECTED";
   printerState: string;
   paperStatus: string;
+  paperEmpty?: boolean | null;
+  tonerStatus?: "OK" | "LOW" | "EMPTY" | "UNKNOWN";
+  hardwareDisplay?: string | null;
+  usbConnected?: boolean | null;
   workOffline: boolean;
   supportsColor: boolean;
   supportsDuplex: boolean;
@@ -71,16 +75,38 @@ export class PrinterService {
   private selectedPrinter: string = "";
   private isWindows: boolean = process.platform === "win32";
   private spoolOutputDir: string;
+  private tonerBaselinePageCount: number | null = null;
+  private tonerRatedYieldPages: number = 2600;
   private onLog?: (level: "INFO" | "SUCCESS" | "WARNING" | "ERROR", message: string) => void;
 
-  constructor(initialPrinterName?: string) {
+  constructor(
+    initialPrinterName?: string,
+    tonerBaselinePageCount: number | null = null,
+    tonerRatedYieldPages: number = 2600
+  ) {
     if (initialPrinterName) {
       this.selectedPrinter = initialPrinterName;
     }
+    this.tonerBaselinePageCount =
+      typeof tonerBaselinePageCount === "number" ? tonerBaselinePageCount : null;
+    this.tonerRatedYieldPages =
+      typeof tonerRatedYieldPages === "number" && tonerRatedYieldPages >= 100
+        ? tonerRatedYieldPages
+        : 2600;
     const baseDir = app ? app.getPath("userData") : path.join(os.tmpdir(), "printmart_kiosk");
     this.spoolOutputDir = path.join(baseDir, "spool_output");
     if (!fs.existsSync(this.spoolOutputDir)) {
       fs.mkdirSync(this.spoolOutputDir, { recursive: true });
+    }
+  }
+
+  setTonerConfig(baselinePageCount: number | null, ratedYieldPages?: number) {
+    this.tonerBaselinePageCount =
+      typeof baselinePageCount === "number" && baselinePageCount >= 0
+        ? baselinePageCount
+        : null;
+    if (typeof ratedYieldPages === "number" && ratedYieldPages >= 100) {
+      this.tonerRatedYieldPages = ratedYieldPages;
     }
   }
 
@@ -202,8 +228,62 @@ export class PrinterService {
       if (data.printerName && !this.selectedPrinter && data.printerName !== "No Printer Connected") {
         this.selectedPrinter = data.printerName;
       }
+
+      const lifetimePageCount: number | null =
+        typeof data.lifetimePageCount === "number" && data.lifetimePageCount >= 0
+          ? data.lifetimePageCount
+          : null;
+      const tonerStatus: "OK" | "LOW" | "EMPTY" | "UNKNOWN" =
+        data.tonerStatus === "OK" || data.tonerStatus === "LOW" || data.tonerStatus === "EMPTY"
+          ? data.tonerStatus
+          : "UNKNOWN";
+
+      const yieldPages = Math.max(100, this.tonerRatedYieldPages || 2600);
+      let pagesUsedOnCartridge: number | null = null;
+      let estimatedRemainingPercent: number | null = null;
+      let blackPercent: number | null =
+        typeof data?.tonerLevels?.blackPercent === "number"
+          ? data.tonerLevels.blackPercent
+          : null;
+
+      if (
+        lifetimePageCount !== null &&
+        this.tonerBaselinePageCount !== null &&
+        this.tonerBaselinePageCount >= 0
+      ) {
+        pagesUsedOnCartridge = Math.max(0, lifetimePageCount - this.tonerBaselinePageCount);
+        estimatedRemainingPercent = Math.max(
+          0,
+          Math.min(100, Math.round(((yieldPages - pagesUsedOnCartridge) / yieldPages) * 100))
+        );
+        if (tonerStatus === "EMPTY") {
+          estimatedRemainingPercent = 0;
+        } else if (tonerStatus === "LOW" && estimatedRemainingPercent > 15) {
+          estimatedRemainingPercent = 15;
+        }
+        blackPercent = estimatedRemainingPercent;
+      } else if (tonerStatus === "EMPTY") {
+        blackPercent = 0;
+      } else if (tonerStatus === "LOW") {
+        blackPercent = 10;
+      }
+
       return {
         ...data,
+        lifetimePageCount,
+        tonerStatus,
+        tonerLevels: {
+          blackPercent,
+          cyanPercent: data?.tonerLevels?.cyanPercent ?? null,
+          magentaPercent: data?.tonerLevels?.magentaPercent ?? null,
+          yellowPercent: data?.tonerLevels?.yellowPercent ?? null,
+        },
+        tonerTracker: {
+          baselinePageCount: this.tonerBaselinePageCount,
+          ratedYieldPages: yieldPages,
+          pagesUsedOnCartridge,
+          estimatedRemainingPercent,
+        },
         activeJobs: Array.isArray(data.activeJobs)
           ? data.activeJobs
           : data.activeJobs

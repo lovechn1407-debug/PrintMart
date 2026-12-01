@@ -78,6 +78,13 @@ export interface TonerLevels {
   yellowPercent: number | null;
 }
 
+export interface TonerTrackerStatus {
+  baselinePageCount: number | null;
+  ratedYieldPages: number;
+  pagesUsedOnCartridge: number | null;
+  estimatedRemainingPercent: number | null;
+}
+
 export interface MachinePrinterStatus {
   printerName: string;
   connection: "ONLINE" | "OFFLINE" | "DISCONNECTED";
@@ -87,6 +94,16 @@ export interface MachinePrinterStatus {
   currentSpoolerJobId?: number | null;
   isSimulator?: boolean;
   updatedAt: number;
+  // Real USBPRINT / PJL hardware telemetry
+  paperEmpty?: boolean | null;
+  tonerStatus?: "OK" | "LOW" | "EMPTY" | "UNKNOWN";
+  hardwareDisplay?: string | null;
+  hardwareCode?: number | null;
+  lifetimePageCount?: number | null;
+  modelFirmware?: string | null;
+  trayPaperSize?: string | null;
+  usbConnected?: boolean | null;
+  tonerTracker?: TonerTrackerStatus | null;
 }
 
 export type MachineAction =

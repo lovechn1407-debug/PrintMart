@@ -325,6 +325,26 @@ export function OtpScreen({
     }
 
     try {
+      // Protect customer OTP from being consumed if USB hardware reports tray empty / jam / disconnected
+      if (printerState === "OUT_OF_PAPER") {
+        setHasError(true);
+        setNoticeMessage("Paper tray is empty (Out of Paper). Please load paper or contact kiosk staff.");
+        setTimeout(() => setDigits([]), 350);
+        return;
+      }
+      if (printerState === "PAPER_JAM") {
+        setHasError(true);
+        setNoticeMessage("Printer reported a paper jam. Please wait for kiosk maintenance.");
+        setTimeout(() => setDigits([]), 350);
+        return;
+      }
+      if (printerState === "DISCONNECTED") {
+        setHasError(true);
+        setNoticeMessage("Physical printer is disconnected or powered off. Contact staff or check USB connection.");
+        setTimeout(() => setDigits([]), 350);
+        return;
+      }
+
       setLoading(true);
       setHasError(false);
 

@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld("kioskApi", {
   runTestPrint: (machineName?: string) =>
     ipcRenderer.invoke("kiosk:run-test-print", machineName),
   resetSpooler: () => ipcRenderer.invoke("kiosk:reset-spooler"),
+  resetTonerCounter: (ratedYieldPages?: number, keepBaseline?: boolean) =>
+    ipcRenderer.invoke("kiosk:reset-toner-counter", ratedYieldPages, keepBaseline),
   setMachineId: (machineId: string) =>
     ipcRenderer.invoke("kiosk:set-machine-id", machineId),
   setServerUrl: (url: string) =>

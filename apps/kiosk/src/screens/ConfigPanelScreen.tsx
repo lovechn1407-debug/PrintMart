@@ -101,6 +101,8 @@ export function ConfigPanelScreen({
   const [loadingPrinters, setLoadingPrinters] = useState<boolean>(false);
   const [testPrinting, setTestPrinting] = useState<boolean>(false);
   const [resettingSpooler, setResettingSpooler] = useState<boolean>(false);
+  const [tonerYieldInput, setTonerYieldInput] = useState<string>("2600");
+  const [resettingToner, setResettingToner] = useState<boolean>(false);
 
   // Real PrintMart Jobs from Firebase RTDB
   const [printJobs, setPrintJobs] = useState<any[]>([]);
@@ -174,6 +176,9 @@ export function ConfigPanelScreen({
     const unsubTel = kioskApi.onPrinterTelemetry?.((tel: any) => {
       if (tel) {
         setPrinterData(tel);
+        if (tel.tonerTracker?.ratedYieldPages) {
+          setTonerYieldInput((prev) => prev || String(tel.tonerTracker.ratedYieldPages));
+        }
         if (Array.isArray(tel.activeJobs)) {
           setSpoolerQueue(tel.activeJobs);
         }
@@ -336,6 +341,38 @@ export function ConfigPanelScreen({
       });
     } finally {
       setResettingSpooler(false);
+    }
+  };
+
+  // Reset / Start New Toner Cartridge Counter Using Real Hardware Page Count
+  const handleResetTonerCounter = async (keepBaseline = false) => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.resetTonerCounter) return;
+    const yieldVal = Math.max(100, Math.min(50000, Number(tonerYieldInput) || 2600));
+    setResettingToner(true);
+    try {
+      const res = await kioskApi.resetTonerCounter(yieldVal, keepBaseline);
+      if (res?.telemetry) setPrinterData(res.telemetry);
+      await refreshHardwareTelemetry();
+      setModalNotice({
+        isOpen: true,
+        type: "success",
+        title: keepBaseline ? "Cartridge Yield Updated" : "New Cartridge Tracked (100%)",
+        message: keepBaseline
+          ? `Rated yield updated to ${yieldVal.toLocaleString()} pages.`
+          : `Cartridge counter reset to 100% starting from hardware page #${
+              res?.telemetry?.tonerTracker?.baselinePageCount?.toLocaleString() ?? "0"
+            }.`,
+      });
+    } catch (err: any) {
+      setModalNotice({
+        isOpen: true,
+        type: "error",
+        title: "Toner Tracker Error",
+        message: err.message || "Failed to update toner tracker.",
+      });
+    } finally {
+      setResettingToner(false);
     }
   };
 
@@ -651,76 +688,177 @@ export function ConfigPanelScreen({
                 </div>
               )}
 
-              {/* Real Telemetry Readings Grid (Zero Fake Values) */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {/* Real Telemetry Readings Grid (USBPRINT + PJL Hardware + Spooler) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
                     Connection Status
                   </span>
                   <span
-                    className={`text-sm font-extrabold ${
+                    className={`text-sm font-extrabold block ${
                       printerData.connection === "ONLINE" ? "text-[#0c831f]" : "text-rose-600"
                     }`}
                   >
                     {printerData.connection || "DISCONNECTED"}
                   </span>
+                  {printerData.usbConnected !== null && printerData.usbConnected !== undefined && (
+                    <span className="text-[10px] font-medium text-neutral-500 block">
+                      {printerData.usbConnected ? "USB Hardware Linked" : "USB Unplugged"}
+                    </span>
+                  )}
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-                    Paper Status
+                    Paper Empty
                   </span>
                   <span
-                    className={`text-sm font-extrabold ${
-                      printerData.paperStatus === "OK"
-                        ? "text-[#0c831f]"
-                        : printerData.paperStatus === "EMPTY"
+                    className={`text-sm font-extrabold block ${
+                      printerData.paperEmpty === true || printerData.paperStatus === "EMPTY"
                         ? "text-rose-600"
+                        : printerData.paperEmpty === false || printerData.paperStatus === "OK"
+                        ? "text-[#0c831f]"
                         : "text-neutral-600"
                     }`}
                   >
-                    {printerData.paperStatus === "OK"
-                      ? "OK (Ready)"
-                      : printerData.paperStatus === "EMPTY"
-                      ? "OUT OF PAPER"
+                    {printerData.paperEmpty === true || printerData.paperStatus === "EMPTY"
+                      ? "YES (No Paper)"
+                      : printerData.paperEmpty === false || printerData.paperStatus === "OK"
+                      ? "NO (Loaded)"
                       : "Not Reported"}
+                  </span>
+                  {printerData.trayPaperSize && (
+                    <span className="text-[10px] font-medium text-neutral-500 block">
+                      Tray Size: {printerData.trayPaperSize}
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    Toner / Ink Status
+                  </span>
+                  <span
+                    className={`text-sm font-extrabold block ${
+                      printerData.tonerStatus === "EMPTY"
+                        ? "text-rose-600"
+                        : printerData.tonerStatus === "LOW" || printerData.printerState === "TONER_LOW"
+                        ? "text-amber-600"
+                        : printerData.tonerStatus === "OK"
+                        ? "text-[#0c831f]"
+                        : "text-neutral-700"
+                    }`}
+                  >
+                    {printerData.tonerStatus === "EMPTY"
+                      ? "REPLACE TONER"
+                      : printerData.tonerStatus === "LOW" || printerData.printerState === "TONER_LOW"
+                      ? "LOW TONER ALERT"
+                      : printerData.tonerLevels?.blackPercent != null
+                      ? `${printerData.tonerLevels.blackPercent}% Left`
+                      : printerData.tonerStatus === "OK"
+                      ? "OK (No Low Alert)"
+                      : "Not Reported"}
+                  </span>
+                  <span className="text-[10px] font-medium text-neutral-500 block">
+                    {printerData.tonerTracker?.pagesUsedOnCartridge != null
+                      ? `${printerData.tonerTracker.pagesUsedOnCartridge.toLocaleString()} / ${printerData.tonerTracker.ratedYieldPages.toLocaleString()} pgs used`
+                      : "Optical sensor (set baseline below)"}
                   </span>
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
-                    Toner / Ink Sensor
+                    Printer LCD Display
                   </span>
-                  <span className="text-xs font-bold text-neutral-800 block">
-                    {printerData.printerState === "TONER_LOW"
-                      ? "LOW TONER ALERT"
-                      : printerData.tonerLevels?.blackPercent != null
-                      ? `Black: ${printerData.tonerLevels.blackPercent}%`
-                      : "Not Exposed by Driver"}
+                  <span className="text-sm font-extrabold text-neutral-900 block truncate">
+                    {printerData.hardwareDisplay || printerData.printerState || "UNKNOWN"}
                   </span>
+                  {printerData.hardwareCode != null && (
+                    <span className="text-[10px] font-mono text-neutral-500 block">
+                      PJL Code: {printerData.hardwareCode}
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
+                    Lifetime Page Count
+                  </span>
+                  <span className="text-sm font-extrabold text-neutral-900 block">
+                    {typeof printerData.lifetimePageCount === "number"
+                      ? `${printerData.lifetimePageCount.toLocaleString()} pages`
+                      : "N/A"}
+                  </span>
+                  {printerData.modelFirmware && (
+                    <span className="text-[10px] font-mono text-neutral-500 block truncate">
+                      {printerData.modelFirmware}
+                    </span>
+                  )}
                 </div>
 
                 <div className="p-3.5 rounded-xl bg-neutral-50 space-y-1">
                   <span className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block">
                     OS Spooler Queue
                   </span>
-                  <span className="text-sm font-extrabold text-neutral-900">
+                  <span className="text-sm font-extrabold text-neutral-900 block">
                     {spoolerQueue.length} Active {spoolerQueue.length === 1 ? "Job" : "Jobs"}
+                  </span>
+                  <span className="text-[10px] font-medium text-neutral-500 block">
+                    Service: {printerData.spoolerServiceRunning === true ? "Running" : printerData.spoolerServiceRunning === false ? "Stopped" : "N/A"}
                   </span>
                 </div>
               </div>
 
+              {/* Cartridge Yield Tracker (Derived from Real PJL Lifetime Counter) */}
+              {hasElectron && (
+                <div className="p-3.5 rounded-xl bg-neutral-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-bold text-neutral-900 block">
+                      Toner Cartridge Page Tracker
+                    </span>
+                    <span className="text-[11px] text-neutral-500 block">
+                      {printerData.tonerTracker?.baselinePageCount != null
+                        ? `Baseline: page #${printerData.tonerTracker.baselinePageCount.toLocaleString()} • Used: ${(
+                            printerData.tonerTracker.pagesUsedOnCartridge ?? 0
+                          ).toLocaleString()} / ${printerData.tonerTracker.ratedYieldPages.toLocaleString()} pages`
+                        : "Hardware exposes binary Low/Empty sensor. Click New Cartridge Reset when installing a cartridge to calculate live % from printer page count."}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="number"
+                      min={100}
+                      max={50000}
+                      value={tonerYieldInput}
+                      onChange={(e) => setTonerYieldInput(e.target.value)}
+                      className="w-20 px-2.5 py-1.5 rounded-lg bg-white text-xs font-mono font-bold text-neutral-900 focus:outline-none border-0"
+                      title="Rated cartridge yield pages (e.g. 2600 for TN-2365)"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleResetTonerCounter(false)}
+                      disabled={resettingToner}
+                      className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold cursor-pointer border-0 disabled:opacity-50"
+                    >
+                      {resettingToner ? "Saving..." : "New Cartridge Reset"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Driver Capabilities Row */}
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700 font-semibold">
-                  Spooler Service: {printerData.spoolerServiceRunning === true ? "Running" : printerData.spoolerServiceRunning === false ? "Stopped" : "N/A"}
-                </span>
                 <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700 font-semibold">
                   Color Mode: {printerData.supportsColor ? "Color + B&W" : "Monochrome (B&W)"}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700 font-semibold">
                   Duplex: {printerData.supportsDuplex ? "Supported" : "Single-Sided"}
                 </span>
+                {printerData.trayPaperSize && (
+                  <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700 font-semibold">
+                    Paper: {printerData.trayPaperSize}
+                  </span>
+                )}
                 {printerData.updatedAt && (
                   <span className="px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-500 font-mono text-[11px] ml-auto">
                     Updated: {new Date(printerData.updatedAt).toLocaleTimeString()}
@@ -816,6 +954,16 @@ export function ConfigPanelScreen({
                               >
                                 {pr.connection} ({pr.printerState})
                               </span>
+                              {pr.paperEmpty === true && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                                  No Paper
+                                </span>
+                              )}
+                              {pr.paperEmpty === false && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-[#0c831f]">
+                                  Paper OK
+                                </span>
+                              )}
                             </div>
                             <p className="text-[11px] text-neutral-500 font-mono truncate">
                               Port: {pr.portName} • Driver: {pr.driverName} • {pr.supportsDuplex ? "Duplex" : "Simplex"}

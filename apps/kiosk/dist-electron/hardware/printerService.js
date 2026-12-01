@@ -15,15 +15,32 @@ class PrinterService {
     selectedPrinter = "";
     isWindows = process.platform === "win32";
     spoolOutputDir;
+    tonerBaselinePageCount = null;
+    tonerRatedYieldPages = 2600;
     onLog;
-    constructor(initialPrinterName) {
+    constructor(initialPrinterName, tonerBaselinePageCount = null, tonerRatedYieldPages = 2600) {
         if (initialPrinterName) {
             this.selectedPrinter = initialPrinterName;
         }
+        this.tonerBaselinePageCount =
+            typeof tonerBaselinePageCount === "number" ? tonerBaselinePageCount : null;
+        this.tonerRatedYieldPages =
+            typeof tonerRatedYieldPages === "number" && tonerRatedYieldPages >= 100
+                ? tonerRatedYieldPages
+                : 2600;
         const baseDir = electron_1.app ? electron_1.app.getPath("userData") : path_1.default.join(os_1.default.tmpdir(), "printmart_kiosk");
         this.spoolOutputDir = path_1.default.join(baseDir, "spool_output");
         if (!fs_1.default.existsSync(this.spoolOutputDir)) {
             fs_1.default.mkdirSync(this.spoolOutputDir, { recursive: true });
+        }
+    }
+    setTonerConfig(baselinePageCount, ratedYieldPages) {
+        this.tonerBaselinePageCount =
+            typeof baselinePageCount === "number" && baselinePageCount >= 0
+                ? baselinePageCount
+                : null;
+        if (typeof ratedYieldPages === "number" && ratedYieldPages >= 100) {
+            this.tonerRatedYieldPages = ratedYieldPages;
         }
     }
     setLogCallback(cb) {
@@ -133,8 +150,53 @@ class PrinterService {
             if (data.printerName && !this.selectedPrinter && data.printerName !== "No Printer Connected") {
                 this.selectedPrinter = data.printerName;
             }
+            const lifetimePageCount = typeof data.lifetimePageCount === "number" && data.lifetimePageCount >= 0
+                ? data.lifetimePageCount
+                : null;
+            const tonerStatus = data.tonerStatus === "OK" || data.tonerStatus === "LOW" || data.tonerStatus === "EMPTY"
+                ? data.tonerStatus
+                : "UNKNOWN";
+            const yieldPages = Math.max(100, this.tonerRatedYieldPages || 2600);
+            let pagesUsedOnCartridge = null;
+            let estimatedRemainingPercent = null;
+            let blackPercent = typeof data?.tonerLevels?.blackPercent === "number"
+                ? data.tonerLevels.blackPercent
+                : null;
+            if (lifetimePageCount !== null &&
+                this.tonerBaselinePageCount !== null &&
+                this.tonerBaselinePageCount >= 0) {
+                pagesUsedOnCartridge = Math.max(0, lifetimePageCount - this.tonerBaselinePageCount);
+                estimatedRemainingPercent = Math.max(0, Math.min(100, Math.round(((yieldPages - pagesUsedOnCartridge) / yieldPages) * 100)));
+                if (tonerStatus === "EMPTY") {
+                    estimatedRemainingPercent = 0;
+                }
+                else if (tonerStatus === "LOW" && estimatedRemainingPercent > 15) {
+                    estimatedRemainingPercent = 15;
+                }
+                blackPercent = estimatedRemainingPercent;
+            }
+            else if (tonerStatus === "EMPTY") {
+                blackPercent = 0;
+            }
+            else if (tonerStatus === "LOW") {
+                blackPercent = 10;
+            }
             return {
                 ...data,
+                lifetimePageCount,
+                tonerStatus,
+                tonerLevels: {
+                    blackPercent,
+                    cyanPercent: data?.tonerLevels?.cyanPercent ?? null,
+                    magentaPercent: data?.tonerLevels?.magentaPercent ?? null,
+                    yellowPercent: data?.tonerLevels?.yellowPercent ?? null,
+                },
+                tonerTracker: {
+                    baselinePageCount: this.tonerBaselinePageCount,
+                    ratedYieldPages: yieldPages,
+                    pagesUsedOnCartridge,
+                    estimatedRemainingPercent,
+                },
                 activeJobs: Array.isArray(data.activeJobs)
                     ? data.activeJobs
                     : data.activeJobs

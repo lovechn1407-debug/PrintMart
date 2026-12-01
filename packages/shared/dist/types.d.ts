@@ -57,6 +57,12 @@ export interface TonerLevels {
     magentaPercent: number | null;
     yellowPercent: number | null;
 }
+export interface TonerTrackerStatus {
+    baselinePageCount: number | null;
+    ratedYieldPages: number;
+    pagesUsedOnCartridge: number | null;
+    estimatedRemainingPercent: number | null;
+}
 export interface MachinePrinterStatus {
     printerName: string;
     connection: "ONLINE" | "OFFLINE" | "DISCONNECTED";
@@ -66,6 +72,15 @@ export interface MachinePrinterStatus {
     currentSpoolerJobId?: number | null;
     isSimulator?: boolean;
     updatedAt: number;
+    paperEmpty?: boolean | null;
+    tonerStatus?: "OK" | "LOW" | "EMPTY" | "UNKNOWN";
+    hardwareDisplay?: string | null;
+    hardwareCode?: number | null;
+    lifetimePageCount?: number | null;
+    modelFirmware?: string | null;
+    trayPaperSize?: string | null;
+    usbConnected?: boolean | null;
+    tonerTracker?: TonerTrackerStatus | null;
 }
 export type MachineAction = "RESTART_AGENT" | "ENABLE" | "DISABLE" | "REFRESH_STATUS" | "CLEAR_ERROR" | "TRIGGER_MAINTENANCE" | "REPRINT_JOB";
 export interface MachineCommand {

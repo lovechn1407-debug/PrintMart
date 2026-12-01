@@ -472,10 +472,33 @@ export default function AdminMachinesPage() {
 
                     <TableCell>
                       {printer ? (
-                        <div className="flex flex-col text-xs">
+                        <div className="flex flex-col text-xs space-y-0.5">
                           <span className="font-medium text-neutral-800">{printer.printerName || "Kiosk Spooler"}</span>
                           <span className="text-neutral-500">
-                            State: <strong className="text-emerald-700">{printer.printerState || "READY"}</strong> • Paper: {printer.paperStatus || "OK"}
+                            State:{" "}
+                            <strong
+                              className={
+                                printer.connection === "ONLINE" &&
+                                printer.printerState !== "OUT_OF_PAPER" &&
+                                printer.printerState !== "ERROR" &&
+                                printer.printerState !== "PAPER_JAM"
+                                  ? "text-emerald-700"
+                                  : "text-rose-600"
+                              }
+                            >
+                              {printer.hardwareDisplay || printer.printerState || "READY"}
+                            </strong>{" "}
+                            • Paper:{" "}
+                            <strong className={printer.paperEmpty ? "text-rose-600" : "text-neutral-700"}>
+                              {printer.paperEmpty === true
+                                ? "EMPTY"
+                                : printer.paperEmpty === false
+                                ? "LOADED"
+                                : printer.paperStatus || "OK"}
+                            </strong>
+                            {typeof printer.lifetimePageCount === "number" && (
+                              <> • Pgs: {printer.lifetimePageCount.toLocaleString()}</>
+                            )}
                           </span>
                         </div>
                       ) : (
@@ -711,11 +734,18 @@ export default function AdminMachinesPage() {
 
                     {/* Hardware Telemetry Card */}
                     <Card className="border border-neutral-200 bg-neutral-50/50 p-4">
-                      <div className="flex items-center gap-2 mb-3">
-                        <Printer className="w-5 h-5 text-neutral-700" />
-                        <h4 className="font-semibold text-sm">Printer Hardware Status</h4>
+                      <div className="flex items-center justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <Printer className="w-5 h-5 text-neutral-700" />
+                          <h4 className="font-semibold text-sm">Printer Hardware Status</h4>
+                        </div>
+                        {printer?.modelFirmware && (
+                          <span className="text-[11px] font-mono text-neutral-500">
+                            {printer.modelFirmware}
+                          </span>
+                        )}
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                         <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
                           <span className="text-neutral-400 block mb-1">Connection</span>
                           <span className={`font-bold ${printer?.connection === "ONLINE" ? "text-emerald-700" : "text-rose-600"}`}>
@@ -723,17 +753,63 @@ export default function AdminMachinesPage() {
                           </span>
                         </div>
                         <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
-                          <span className="text-neutral-400 block mb-1">Printer State</span>
-                          <span className="font-bold text-neutral-800">{printer?.printerState || "UNKNOWN"}</span>
+                          <span className="text-neutral-400 block mb-1">Paper Empty</span>
+                          <span
+                            className={`font-bold ${
+                              printer?.paperEmpty === true || printer?.paperStatus === "EMPTY"
+                                ? "text-rose-600"
+                                : printer?.paperEmpty === false || printer?.paperStatus === "OK"
+                                ? "text-emerald-700"
+                                : "text-neutral-800"
+                            }`}
+                          >
+                            {printer?.paperEmpty === true || printer?.paperStatus === "EMPTY"
+                              ? "YES (No Paper)"
+                              : printer?.paperEmpty === false || printer?.paperStatus === "OK"
+                              ? "NO (Loaded)"
+                              : printer?.paperStatus || "NOT_SUPPORTED"}
+                          </span>
                         </div>
                         <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
-                          <span className="text-neutral-400 block mb-1">Paper Status</span>
-                          <span className="font-bold text-neutral-800">{printer?.paperStatus || "NOT_SUPPORTED"}</span>
+                          <span className="text-neutral-400 block mb-1">Toner / Ink Status</span>
+                          <span
+                            className={`font-bold ${
+                              printer?.tonerStatus === "EMPTY"
+                                ? "text-rose-600"
+                                : printer?.tonerStatus === "LOW"
+                                ? "text-amber-600"
+                                : "text-neutral-800"
+                            }`}
+                          >
+                            {printer?.tonerStatus === "EMPTY"
+                              ? "REPLACE TONER"
+                              : printer?.tonerStatus === "LOW"
+                              ? "LOW TONER"
+                              : printer?.tonerLevels?.blackPercent != null
+                              ? `${printer.tonerLevels.blackPercent}% Left`
+                              : printer?.tonerStatus || "UNKNOWN"}
+                          </span>
                         </div>
                         <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
-                          <span className="text-neutral-400 block mb-1">Spooler Queue</span>
+                          <span className="text-neutral-400 block mb-1">Printer LCD / State</span>
+                          <span className="font-bold text-neutral-800">
+                            {printer?.hardwareDisplay || printer?.printerState || "UNKNOWN"}
+                            {typeof printer?.hardwareCode === "number" ? ` (#${printer.hardwareCode})` : ""}
+                          </span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
+                          <span className="text-neutral-400 block mb-1">Lifetime Page Count</span>
+                          <span className="font-bold text-neutral-800">
+                            {typeof printer?.lifetimePageCount === "number"
+                              ? `${printer.lifetimePageCount.toLocaleString()} pages`
+                              : "N/A"}
+                          </span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-lg border border-neutral-200">
+                          <span className="text-neutral-400 block mb-1">Spooler Queue / Tray</span>
                           <span className="font-bold text-neutral-800">
                             {typeof printer?.spoolerQueueCount === "number" ? `${printer.spoolerQueueCount} Active` : "0 Active"}
+                            {printer?.trayPaperSize ? ` • ${printer.trayPaperSize}` : ""}
                           </span>
                         </div>
                       </div>

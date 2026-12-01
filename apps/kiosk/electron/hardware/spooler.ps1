@@ -1,3 +1,4 @@
+
 param(
   [Parameter(Mandatory=$true)]
   [ValidateSet("list-printers", "telemetry", "get-queue", "cancel-job", "reset-spooler", "test-print-bw", "print-file")]
@@ -168,23 +169,414 @@ function Get-TargetPrinter {
 $spoolerService = Get-Service -Name Spooler -ErrorAction SilentlyContinue
 $spoolerRunning = ($spoolerService -and $spoolerService.Status -eq "Running")
 
+$usbProbeCs = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+public class PrintMartUsbHardwareProbe {
+    static readonly Guid GUID_DEVINTERFACE_USBPRINT = new Guid("28d78fad-5a12-11d1-ae5b-0000f803a8c2");
+    const uint IOCTL_USBPRINT_GET_LPT_STATUS = 0x00220030;
+    const uint IOCTL_USBPRINT_GET_1284_ID = 0x00220034;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SP_DEVICE_INTERFACE_DATA {
+        public int cbSize;
+        public Guid InterfaceClassGuid;
+        public int Flags;
+        public IntPtr Reserved;
+    }
+
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr SetupDiGetClassDevs(ref Guid ClassGuid, IntPtr Enumerator, IntPtr hwndParent, uint Flags);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiEnumDeviceInterfaces(IntPtr DeviceInfoSet, IntPtr DeviceInfoData, ref Guid InterfaceClassGuid, uint MemberIndex, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData);
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr DeviceInfoSet, ref SP_DEVICE_INTERFACE_DATA DeviceInterfaceData, IntPtr DeviceInterfaceDetailData, uint DeviceInterfaceDetailDataSize, out uint RequiredSize, IntPtr DeviceInfoData);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr hDevice, uint dwIoControlCode, IntPtr lpInBuffer, uint nInBufferSize, byte[] lpOutBuffer, uint nOutBufferSize, out uint lpBytesReturned, IntPtr lpOverlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool WriteFile(IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToWrite, out uint lpNumberOfBytesWritten, IntPtr lpOverlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool ReadFile(IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr hObject);
+
+    public class UsbProbeResult {
+        public string DevicePath = "";
+        public bool HandleOpened = false;
+        public int LptStatusRaw = -1;
+        public bool PaperEmpty = false;
+        public bool Selected = false;
+        public bool NoError = true;
+        public string DeviceId1284 = "";
+        public string Manufacturer1284 = "";
+        public string Model1284 = "";
+        public string PjlId = "";
+        public int PjlCode = -1;
+        public string PjlDisplay = "";
+        public string PjlOnline = "";
+        public long LifetimePageCount = -1;
+        public string TrayPaperSize = "";
+    }
+
+    static string ExtractTag(string id1284, string key) {
+        if (string.IsNullOrEmpty(id1284)) return "";
+        var m = Regex.Match(id1284, @"(?:^|;)\s*" + key + @"\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value.Trim() : "";
+    }
+
+    static void ParsePjlResponse(string raw, UsbProbeResult item) {
+        if (string.IsNullOrEmpty(raw)) return;
+        string cleaned = raw.Replace("\x0c", "\n").Replace("\r\n", "\n").Replace("\r", "\n");
+        string[] lines = cleaned.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        string section = "";
+        foreach (string rawLine in lines) {
+            string line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            if (line.StartsWith("@PJL ", StringComparison.OrdinalIgnoreCase)) {
+                string upper = line.ToUpperInvariant();
+                if (upper.Contains("INFO ID")) section = "ID";
+                else if (upper.Contains("INFO STATUS")) section = "STATUS";
+                else if (upper.Contains("INFO PAGECOUNT")) section = "PAGECOUNT";
+                else if (upper.Contains("INTRAY2SIZE")) section = "TRAYSIZE";
+                else section = "OTHER";
+                continue;
+            }
+            if (line == "?" || line == "\"?\"") continue;
+
+            if (section == "ID" && string.IsNullOrEmpty(item.PjlId)) {
+                item.PjlId = line.Trim('"').Trim();
+            } else if (section == "STATUS") {
+                var mc = Regex.Match(line, @"^CODE\s*=\s*(\d+)", RegexOptions.IgnoreCase);
+                if (mc.Success) {
+                    int codeVal;
+                    if (int.TryParse(mc.Groups[1].Value, out codeVal)) item.PjlCode = codeVal;
+                }
+                var md = Regex.Match(line, "^DISPLAY\\s*=\\s*\"?(.*?)\"?$", RegexOptions.IgnoreCase);
+                if (md.Success) {
+                    item.PjlDisplay = md.Groups[1].Value.Trim().Trim('"');
+                }
+                var mo = Regex.Match(line, @"^ONLINE\s*=\s*(TRUE|FALSE)", RegexOptions.IgnoreCase);
+                if (mo.Success) {
+                    item.PjlOnline = mo.Groups[1].Value.ToUpperInvariant();
+                }
+            } else if (section == "PAGECOUNT" && item.LifetimePageCount < 0) {
+                var mp = Regex.Match(line, @"^(?:PAGECOUNT\s*=\s*)?(\d+)$", RegexOptions.IgnoreCase);
+                if (mp.Success) {
+                    long cnt;
+                    if (long.TryParse(mp.Groups[1].Value, out cnt)) item.LifetimePageCount = cnt;
+                }
+            } else if (section == "TRAYSIZE" && string.IsNullOrEmpty(item.TrayPaperSize)) {
+                item.TrayPaperSize = line.Trim('"').Trim();
+            }
+        }
+    }
+
+    public static UsbProbeResult[] QueryAll(bool queryPjl) {
+        var results = new List<UsbProbeResult>();
+        Guid guid = GUID_DEVINTERFACE_USBPRINT;
+        IntPtr hInfo = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, 0x12);
+        if (hInfo == new IntPtr(-1)) return results.ToArray();
+
+        try {
+            uint idx = 0;
+            while (true) {
+                SP_DEVICE_INTERFACE_DATA did = new SP_DEVICE_INTERFACE_DATA();
+                did.cbSize = Marshal.SizeOf(did);
+                if (!SetupDiEnumDeviceInterfaces(hInfo, IntPtr.Zero, ref guid, idx, ref did)) break;
+
+                uint reqSize = 0;
+                SetupDiGetDeviceInterfaceDetail(hInfo, ref did, IntPtr.Zero, 0, out reqSize, IntPtr.Zero);
+                if (reqSize > 0) {
+                    IntPtr detailBuf = Marshal.AllocHGlobal((int)reqSize);
+                    try {
+                        Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                        if (SetupDiGetDeviceInterfaceDetail(hInfo, ref did, detailBuf, reqSize, out reqSize, IntPtr.Zero)) {
+                            string devPath = Marshal.PtrToStringUni(IntPtr.Add(detailBuf, 4)) ?? "";
+                            var item = new UsbProbeResult { DevicePath = devPath };
+
+                            bool rwOpened = true;
+                            IntPtr hDev = CreateFile(devPath, 0x80000000 | 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                            if (hDev == new IntPtr(-1)) {
+                                rwOpened = false;
+                                hDev = CreateFile(devPath, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                            }
+
+                            if (hDev != new IntPtr(-1)) {
+                                item.HandleOpened = true;
+                                try {
+                                    byte[] statusBuf = new byte[4];
+                                    uint ret = 0;
+                                    if (DeviceIoControl(hDev, IOCTL_USBPRINT_GET_LPT_STATUS, IntPtr.Zero, 0, statusBuf, (uint)statusBuf.Length, out ret, IntPtr.Zero)) {
+                                        byte s = statusBuf[0];
+                                        item.LptStatusRaw = s;
+                                        item.PaperEmpty = (s & 0x20) != 0;
+                                        item.Selected = (s & 0x10) != 0;
+                                        item.NoError = (s & 0x08) != 0;
+                                    }
+
+                                    byte[] idBuf = new byte[1024];
+                                    if (DeviceIoControl(hDev, IOCTL_USBPRINT_GET_1284_ID, IntPtr.Zero, 0, idBuf, (uint)idBuf.Length, out ret, IntPtr.Zero) && ret > 0) {
+                                        int start = (ret >= 2 && idBuf[0] == 0) ? 2 : 0;
+                                        string id1284 = Encoding.ASCII.GetString(idBuf, start, Math.Max(0, (int)ret - start)).TrimEnd('\0').Trim();
+                                        item.DeviceId1284 = id1284;
+                                        item.Manufacturer1284 = ExtractTag(id1284, "MFG");
+                                        item.Model1284 = ExtractTag(id1284, "MDL");
+                                    }
+
+                                    if (queryPjl && rwOpened) {
+                                        string uel = "\x1b%-12345X";
+                                        string cmd = uel +
+                                            "@PJL\r\n" +
+                                            "@PJL INFO ID\r\n" +
+                                            "@PJL INFO STATUS\r\n" +
+                                            "@PJL INFO PAGECOUNT\r\n" +
+                                            "@PJL DINQUIRE INTRAY2SIZE\r\n" +
+                                            uel;
+                                        byte[] outBytes = Encoding.ASCII.GetBytes(cmd);
+                                        uint written = 0;
+                                        if (WriteFile(hDev, outBytes, (uint)outBytes.Length, out written, IntPtr.Zero)) {
+                                            var sb = new StringBuilder();
+                                            object sync = new object();
+                                            long lastDataTicks = 0;
+                                            bool done = false;
+                                            var readerThread = new Thread(() => {
+                                                byte[] buf = new byte[4096];
+                                                while (!done) {
+                                                    uint read = 0;
+                                                    bool ok = ReadFile(hDev, buf, (uint)buf.Length, out read, IntPtr.Zero);
+                                                    if (ok && read > 0) {
+                                                        string chunk = Encoding.ASCII.GetString(buf, 0, (int)read);
+                                                        lock (sync) {
+                                                            sb.Append(chunk);
+                                                            lastDataTicks = DateTime.UtcNow.Ticks;
+                                                        }
+                                                    } else {
+                                                        Thread.Sleep(25);
+                                                    }
+                                                }
+                                            });
+                                            readerThread.IsBackground = true;
+                                            readerThread.Start();
+
+                                            long startTicks = DateTime.UtcNow.Ticks;
+                                            while (true) {
+                                                Thread.Sleep(35);
+                                                double elapsedMs = (DateTime.UtcNow.Ticks - startTicks) / 10000.0;
+                                                string cur;
+                                                long lastTicksCopy;
+                                                lock (sync) {
+                                                    cur = sb.ToString();
+                                                    lastTicksCopy = lastDataTicks;
+                                                }
+                                                if (cur.IndexOf("INTRAY2SIZE", StringComparison.OrdinalIgnoreCase) >= 0 && cur.EndsWith("\x0c")) {
+                                                    break;
+                                                }
+                                                if (lastTicksCopy > 0 && ((DateTime.UtcNow.Ticks - lastTicksCopy) / 10000.0) > 220) {
+                                                    break;
+                                                }
+                                                if (elapsedMs > 1100) {
+                                                    break;
+                                                }
+                                            }
+                                            done = true;
+                                            string finalRaw;
+                                            lock (sync) { finalRaw = sb.ToString(); }
+                                            ParsePjlResponse(finalRaw, item);
+                                        }
+                                    }
+                                } finally {
+                                    CloseHandle(hDev);
+                                }
+                            }
+                            results.Add(item);
+                        }
+                    } finally {
+                        Marshal.FreeHGlobal(detailBuf);
+                    }
+                }
+                idx++;
+            }
+        } finally {
+            SetupDiDestroyDeviceInfoList(hInfo);
+        }
+        return results.ToArray();
+    }
+}
+"@
+
+if (-not ("PrintMartUsbHardwareProbe" -as [type])) {
+  Add-Type -TypeDefinition $usbProbeCs -ErrorAction SilentlyContinue | Out-Null
+}
+
+function Get-UsbProbesSafe {
+  param([bool]$QueryPjl = $false)
+  try {
+    return @([PrintMartUsbHardwareProbe]::QueryAll($QueryPjl))
+  } catch {
+    return @()
+  }
+}
+
+function Find-MatchingUsbProbe {
+  param($Printer, [array]$UsbProbes, [int]$TotalUsbQueues = 1)
+  if (-not $UsbProbes -or $UsbProbes.Count -eq 0) { return $null }
+  $drv = [string]$Printer.DriverName
+  $pname = [string]$Printer.Name
+  $port = [string]$Printer.PortName
+
+  foreach ($u in $UsbProbes) {
+    $mdl = [string]$u.Model1284
+    if (-not [string]::IsNullOrWhiteSpace($mdl)) {
+      $mdlShort = ($mdl -replace '\s+series$', '').Trim()
+      if (($drv -like "*$mdlShort*") -or ($pname -like "*$mdlShort*")) {
+        return $u
+      }
+    }
+  }
+
+  if (($port -match '^USB\d+') -and $UsbProbes.Count -eq 1 -and $TotalUsbQueues -le 1) {
+    return $UsbProbes[0]
+  }
+  return $null
+}
+
+function Merge-HardwareTelemetry {
+  param($Printer, $Resolved, $UsbProbe, [int]$JobCount = 0)
+  $port = [string]$Printer.PortName
+  $isUsbPort = $port -match '^USB\d+'
+  $isVirtual = Test-IsVirtualPrinter $Printer
+
+  if ($null -eq $UsbProbe) {
+    if ($isUsbPort -and -not $isVirtual) {
+      return [ordered]@{
+        connection = "DISCONNECTED"
+        printerState = "UNKNOWN"
+        paperStatus = "NOT_SUPPORTED"
+        paperEmpty = $null
+        tonerStatus = "UNKNOWN"
+        hardwareDisplay = "Printer Disconnected"
+        hardwareCode = $null
+        lifetimePageCount = $null
+        modelFirmware = $null
+        trayPaperSize = $null
+        usbConnected = $false
+      }
+    }
+    return [ordered]@{
+      connection = $Resolved.connection
+      printerState = $Resolved.printerState
+      paperStatus = $Resolved.paperStatus
+      paperEmpty = $null
+      tonerStatus = "UNKNOWN"
+      hardwareDisplay = $null
+      hardwareCode = $null
+      lifetimePageCount = $null
+      modelFirmware = $null
+      trayPaperSize = $null
+      usbConnected = $null
+    }
+  }
+
+  $disp = if ([string]::IsNullOrWhiteSpace($UsbProbe.PjlDisplay)) { $null } else { [string]$UsbProbe.PjlDisplay }
+  $code = if ($UsbProbe.PjlCode -ge 0) { [int]$UsbProbe.PjlCode } else { $null }
+  $paperEmpty = [bool]$UsbProbe.PaperEmpty
+  if ($disp -and ($disp -match '(?i)(no paper|out of paper|load paper|paper empty)')) {
+    $paperEmpty = $true
+  }
+  if ($code -in @(41200, 41201, 41202, 41203)) {
+    $paperEmpty = $true
+  }
+
+  $tonerStatus = "UNKNOWN"
+  if ($disp) {
+    if ($disp -match '(?i)(replace toner|toner empty|toner ended|no toner)') {
+      $tonerStatus = "EMPTY"
+    } elseif ($disp -match '(?i)(toner low|low toner)') {
+      $tonerStatus = "LOW"
+    } else {
+      $tonerStatus = "OK"
+    }
+  }
+
+  $paperStatus = if ($paperEmpty) { "EMPTY" } else { "OK" }
+  $printerState = $Resolved.printerState
+  if ($JobCount -gt 0 -and $Resolved.printerState -eq "PRINTING") {
+    $printerState = "PRINTING"
+  } elseif ($disp -and ($disp -match '(?i)(jam|paper jam)')) {
+    $printerState = "PAPER_JAM"
+  } elseif ($paperEmpty) {
+    $printerState = "OUT_OF_PAPER"
+  } elseif ($disp -and ($disp -match '(?i)(cover open|fuser|service|drum error|replace toner|toner empty|error)')) {
+    $printerState = "ERROR"
+  } elseif ($tonerStatus -eq "LOW") {
+    $printerState = "TONER_LOW"
+  } elseif ($UsbProbe.HandleOpened -and -not $UsbProbe.NoError) {
+    $printerState = "ERROR"
+  } else {
+    $printerState = "READY"
+  }
+
+  $hwDisplayOut = $disp
+  if (-not $hwDisplayOut) {
+    if ($JobCount -gt 0) { $hwDisplayOut = "Printing" }
+    elseif ($paperEmpty) { $hwDisplayOut = "No Paper" }
+    elseif ($UsbProbe.HandleOpened -and $UsbProbe.NoError) { $hwDisplayOut = "Ready (USB)" }
+  }
+
+  $fw = if (-not [string]::IsNullOrWhiteSpace($UsbProbe.PjlId)) { [string]$UsbProbe.PjlId } elseif (-not [string]::IsNullOrWhiteSpace($UsbProbe.Model1284)) { [string]$UsbProbe.Model1284 } else { $null }
+  $tray = if ([string]::IsNullOrWhiteSpace($UsbProbe.TrayPaperSize)) { $null } else { [string]$UsbProbe.TrayPaperSize }
+  $pages = if ($UsbProbe.LifetimePageCount -ge 0) { [int64]$UsbProbe.LifetimePageCount } else { $null }
+
+  return [ordered]@{
+    connection = "ONLINE"
+    printerState = $printerState
+    paperStatus = $paperStatus
+    paperEmpty = $paperEmpty
+    tonerStatus = $tonerStatus
+    hardwareDisplay = $hwDisplayOut
+    hardwareCode = $code
+    lifetimePageCount = $pages
+    modelFirmware = $fw
+    trayPaperSize = $tray
+    usbConnected = $true
+  }
+}
+
 if ($Mode -eq "list-printers") {
   $all = @(Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue)
+  $usbProbes = @(Get-UsbProbesSafe -QueryPjl $false)
+  $usbQueueCount = @($all | Where-Object { ([string]$_.PortName -match '^USB\d+') -and -not (Test-IsVirtualPrinter $_) }).Count
   $result = @()
   foreach ($p in $all) {
     $resolved = Resolve-PrinterState -Printer $p -SpoolerRunning $spoolerRunning
     $isVirtual = Test-IsVirtualPrinter $p
     $jobs = @(Get-SafeSpoolerJobs -TargetPrinterName $p.Name)
     $caps = Get-PrinterCaps -TargetPrinterName $p.Name
+    $matchedUsb = if (-not $isVirtual) { Find-MatchingUsbProbe -Printer $p -UsbProbes $usbProbes -TotalUsbQueues $usbQueueCount } else { $null }
+    $hw = Merge-HardwareTelemetry -Printer $p -Resolved $resolved -UsbProbe $matchedUsb -JobCount $jobs.Count
     $result += [ordered]@{
       name = [string]$p.Name
       driverName = [string]$p.DriverName
       portName = [string]$p.PortName
       isDefault = [bool]$p.Default
       isVirtual = $isVirtual
-      connection = $resolved.connection
-      printerState = $resolved.printerState
-      paperStatus = $resolved.paperStatus
+      connection = $hw.connection
+      printerState = $hw.printerState
+      paperStatus = $hw.paperStatus
+      paperEmpty = $hw.paperEmpty
+      tonerStatus = $hw.tonerStatus
+      hardwareDisplay = $hw.hardwareDisplay
+      usbConnected = $hw.usbConnected
       workOffline = [bool]$p.WorkOffline
       supportsColor = $caps.supportsColor
       supportsDuplex = $caps.supportsDuplex
@@ -208,6 +600,14 @@ if ($Mode -eq "telemetry") {
       connection = "DISCONNECTED"
       printerState = "ERROR"
       paperStatus = "NOT_SUPPORTED"
+      paperEmpty = $null
+      tonerStatus = "UNKNOWN"
+      hardwareDisplay = $null
+      hardwareCode = $null
+      lifetimePageCount = $null
+      modelFirmware = $null
+      trayPaperSize = $null
+      usbConnected = $false
       supportsColor = $false
       supportsDuplex = $false
       tonerLevels = [ordered]@{
@@ -225,10 +625,16 @@ if ($Mode -eq "telemetry") {
     exit 0
   }
 
+  $allPrinters = @(Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue)
+  $usbQueueCount = @($allPrinters | Where-Object { ([string]$_.PortName -match '^USB\d+') -and -not (Test-IsVirtualPrinter $_) }).Count
   $resolved = Resolve-PrinterState -Printer $target -SpoolerRunning $spoolerRunning
   $isVirtual = Test-IsVirtualPrinter $target
   $jobs = @(Get-SafeSpoolerJobs -TargetPrinterName $target.Name)
   $caps = Get-PrinterCaps -TargetPrinterName $target.Name
+  $shouldQueryPjl = (-not $isVirtual) -and ($jobs.Count -eq 0)
+  $usbProbes = if (-not $isVirtual) { @(Get-UsbProbesSafe -QueryPjl $shouldQueryPjl) } else { @() }
+  $matchedUsb = if (-not $isVirtual) { Find-MatchingUsbProbe -Printer $target -UsbProbes $usbProbes -TotalUsbQueues $usbQueueCount } else { $null }
+  $hw = Merge-HardwareTelemetry -Printer $target -Resolved $resolved -UsbProbe $matchedUsb -JobCount $jobs.Count
 
   $payload = [ordered]@{
     printerName = [string]$target.Name
@@ -237,9 +643,17 @@ if ($Mode -eq "telemetry") {
     isDefault = [bool]$target.Default
     isVirtual = $isVirtual
     spoolerServiceRunning = [bool]$spoolerRunning
-    connection = $resolved.connection
-    printerState = $resolved.printerState
-    paperStatus = $resolved.paperStatus
+    connection = $hw.connection
+    printerState = $hw.printerState
+    paperStatus = $hw.paperStatus
+    paperEmpty = $hw.paperEmpty
+    tonerStatus = $hw.tonerStatus
+    hardwareDisplay = $hw.hardwareDisplay
+    hardwareCode = $hw.hardwareCode
+    lifetimePageCount = $hw.lifetimePageCount
+    modelFirmware = $hw.modelFirmware
+    trayPaperSize = $hw.trayPaperSize
+    usbConnected = $hw.usbConnected
     supportsColor = $caps.supportsColor
     supportsDuplex = $caps.supportsDuplex
     tonerLevels = [ordered]@{

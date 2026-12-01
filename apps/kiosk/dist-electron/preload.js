@@ -12,6 +12,7 @@ electron_1.contextBridge.exposeInMainWorld("kioskApi", {
     cancelSpoolerJob: (printerName, spoolerJobId) => electron_1.ipcRenderer.invoke("kiosk:cancel-spooler-job", printerName, spoolerJobId),
     runTestPrint: (machineName) => electron_1.ipcRenderer.invoke("kiosk:run-test-print", machineName),
     resetSpooler: () => electron_1.ipcRenderer.invoke("kiosk:reset-spooler"),
+    resetTonerCounter: (ratedYieldPages, keepBaseline) => electron_1.ipcRenderer.invoke("kiosk:reset-toner-counter", ratedYieldPages, keepBaseline),
     setMachineId: (machineId) => electron_1.ipcRenderer.invoke("kiosk:set-machine-id", machineId),
     setServerUrl: (url) => electron_1.ipcRenderer.invoke("kiosk:set-server-url", url),
     getLogs: () => electron_1.ipcRenderer.invoke("kiosk:get-logs"),

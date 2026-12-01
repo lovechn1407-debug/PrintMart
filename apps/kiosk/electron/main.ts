@@ -12,6 +12,8 @@ interface KioskLocalConfig {
   machineId: string;
   selectedPrinter: string;
   serverUrl: string;
+  tonerBaselinePageCount?: number | null;
+  tonerRatedYieldPages?: number;
 }
 
 interface LogEntry {
@@ -34,6 +36,8 @@ function loadLocalConfig(): KioskLocalConfig {
     machineId: process.env.PRINTMART_MACHINE_ID || "",
     selectedPrinter: "",
     serverUrl: process.env.PRINTMART_SERVER_URL || "",
+    tonerBaselinePageCount: null,
+    tonerRatedYieldPages: 2600,
   };
   try {
     const file = getConfigFilePath();
@@ -43,6 +47,14 @@ function loadLocalConfig(): KioskLocalConfig {
         machineId: parsed.machineId || fallback.machineId,
         selectedPrinter: parsed.selectedPrinter || fallback.selectedPrinter,
         serverUrl: process.env.PRINTMART_SERVER_URL || parsed.serverUrl || "",
+        tonerBaselinePageCount:
+          typeof parsed.tonerBaselinePageCount === "number"
+            ? parsed.tonerBaselinePageCount
+            : null,
+        tonerRatedYieldPages:
+          typeof parsed.tonerRatedYieldPages === "number" && parsed.tonerRatedYieldPages >= 100
+            ? parsed.tonerRatedYieldPages
+            : 2600,
       };
     }
   } catch {}
@@ -62,7 +74,11 @@ const localConfig = loadLocalConfig();
 let CURRENT_MACHINE_ID = localConfig.machineId || "";
 let SERVER_URL = localConfig.serverUrl || DEFAULT_LOCAL_URL;
 
-const printerService = new PrinterService(localConfig.selectedPrinter);
+const printerService = new PrinterService(
+  localConfig.selectedPrinter,
+  localConfig.tonerBaselinePageCount ?? null,
+  localConfig.tonerRatedYieldPages ?? 2600
+);
 const preloadAgent = new PreloadAgent(SERVER_URL, CURRENT_MACHINE_ID);
 
 const recentLogs: LogEntry[] = [];
@@ -503,6 +519,38 @@ ipcMain.handle("kiosk:reset-spooler", async () => {
   await pushHeartbeatNow();
   return { ...res, telemetry };
 });
+
+ipcMain.handle(
+  "kiosk:reset-toner-counter",
+  async (_, ratedYieldPages?: number, keepBaseline?: boolean) => {
+    const cfg = loadLocalConfig();
+    const yieldVal = Math.max(
+      100,
+      Math.min(50000, Number(ratedYieldPages || cfg.tonerRatedYieldPages || 2600))
+    );
+    let baseline = cfg.tonerBaselinePageCount ?? null;
+    if (!keepBaseline || baseline === null) {
+      const rawTelemetry = await printerService.getPrinterTelemetry();
+      baseline =
+        typeof rawTelemetry.lifetimePageCount === "number"
+          ? rawTelemetry.lifetimePageCount
+          : 0;
+    }
+    cfg.tonerBaselinePageCount = baseline;
+    cfg.tonerRatedYieldPages = yieldVal;
+    saveLocalConfig(cfg);
+    printerService.setTonerConfig(baseline, yieldVal);
+    pushLog(
+      "SUCCESS",
+      keepBaseline
+        ? `Toner cartridge rated yield updated to ${yieldVal} pages (baseline page #${baseline})`
+        : `New cartridge baseline set at lifetime page #${baseline} (Yield: ${yieldVal} pages)`
+    );
+    const updated = await printerService.getPrinterTelemetry();
+    await pushHeartbeatNow();
+    return { success: true, telemetry: updated };
+  }
+);
 
 ipcMain.handle("kiosk:set-machine-id", async (_, machineId: string) => {
   CURRENT_MACHINE_ID = (machineId || "").trim();

@@ -1,3 +1,9 @@
+import {
+  buildOrderConfirmedStyleEmailHtml,
+  NotificationCategory,
+  stripWhatsappFormattingForEmail,
+} from "@/lib/templateService";
+
 export interface SendInvoiceEmailParams {
   toEmail: string;
   toName: string;
@@ -103,22 +109,73 @@ export interface NotificationEmailParams {
   subject: string;
   title: string;
   message: string;
+  category?: NotificationCategory;
+  subtitle?: string;
+  highlightLabel?: string;
+  highlightValue?: string;
   jobId?: string;
   orderId?: string;
   documentName?: string;
+  machineName?: string;
+  specs?: string;
   amountRupees?: string;
   customTemplateId?: string;
 }
 
 /**
- * Dispatches incident, custom admin, or refund notification emails to customers.
- * Supports Resend API (RESEND_API_KEY), EmailJS notice template (EMAILJS_NOTICE_TEMPLATE_ID),
- * and safe EmailJS default template fallback so customer alerts are delivered cleanly.
+ * Dispatches incident, custom admin, or refund notification emails to customers
+ * styled after the PrintMart "Print Order Confirmed!" card UI.
  */
 export async function sendNotificationEmail(params: NotificationEmailParams): Promise<boolean> {
   if (!params.toEmail || !params.toEmail.includes("@")) {
     return false;
   }
+
+  const formattedDate = new Date().toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  });
+
+  const category: NotificationCategory = params.category || "custom";
+  const highlightLabel =
+    params.highlightLabel ||
+    (category === "refund"
+      ? "Refund Processed"
+      : category === "error"
+      ? "7-Hour Full Refund Guarantee"
+      : "Campus Support Update");
+  const highlightValue =
+    params.highlightValue ||
+    (params.amountRupees ? `${params.amountRupees}` : params.title);
+
+  const styledHtml = buildOrderConfirmedStyleEmailHtml({
+    category,
+    title: params.title,
+    subtitle:
+      params.subtitle ||
+      (category === "refund"
+        ? "Your refund has been issued to your original payment method."
+        : category === "error"
+        ? "We detected a hardware issue on your recent kiosk print job."
+        : "Update from the PrintMart support team regarding your print job."),
+    highlightLabel,
+    highlightValue,
+    message: params.message,
+    documentName: params.documentName,
+    jobId: params.jobId,
+    orderId: params.orderId,
+    machineName: params.machineName,
+    specs: params.specs,
+    amountRupees: params.amountRupees,
+    dateStr: formattedDate,
+  });
+
+  const plainMessage = stripWhatsappFormattingForEmail(params.message);
 
   // 1. Optional Resend API support if key is configured
   const resendKey = process.env.RESEND_API_KEY;
@@ -135,22 +192,7 @@ export async function sendNotificationEmail(params: NotificationEmailParams): Pr
           from: fromAddr,
           to: [params.toEmail],
           subject: params.subject,
-          html: `
-            <div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#faf7ee;border-radius:14px;">
-              <h2 style="margin:0 0 12px;color:#111827;">${params.title}</h2>
-              <p style="margin:0 0 16px;color:#374151;white-space:pre-line;line-height:1.6;">${params.message}</p>
-              ${
-                params.jobId || params.documentName || params.amountRupees
-                  ? `<div style="background:#ffffff;padding:14px;border-radius:10px;font-size:13px;color:#374151;">
-                      ${params.jobId ? `<div><strong>Job ID:</strong> ${params.jobId}</div>` : ""}
-                      ${params.orderId ? `<div><strong>Order ID:</strong> ${params.orderId}</div>` : ""}
-                      ${params.documentName ? `<div><strong>Document:</strong> ${params.documentName}</div>` : ""}
-                      ${params.amountRupees ? `<div><strong>Amount:</strong> ${params.amountRupees}</div>` : ""}
-                    </div>`
-                  : ""
-              }
-            </div>
-          `,
+          html: styledHtml,
         }),
       });
       if (res.ok) return true;
@@ -173,31 +215,24 @@ export async function sendNotificationEmail(params: NotificationEmailParams): Pr
     process.env.EMAILJS_NOTICE_TEMPLATE_ID ||
     TEMPLATE_ID;
 
-  const formattedDate = new Date().toLocaleString("en-IN", {
-    timeZone: "Asia/Kolkata",
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  });
-
   const templateParams = {
     to_name: params.toName || "Customer",
     to_email: params.toEmail,
     subject: params.subject,
     title: params.title,
-    message: params.message,
-    // Populate standard template fields cleanly when sharing the default template
-    otp_code: params.title,
+    message: plainMessage,
+    html_content: styledHtml,
+    highlight_label: highlightLabel,
+    highlight_value: highlightValue,
+    // Populate standard Print Order Confirmed EmailJS template fields cleanly too
+    otp_code: highlightValue,
     order_id: params.orderId || params.jobId || "PRINTMART-NOTICE",
     job_id: params.jobId || "-",
     date: formattedDate,
-    document_name: `${params.documentName || "Print Job"} — ${params.message}`,
-    print_mode: "PrintMart Alert",
-    page_count: "-",
-    copies: "-",
+    document_name: `${params.documentName || "Print Job"} — ${plainMessage}`,
+    print_mode: params.specs || "PrintMart Alert",
+    page_count: params.machineName || "-",
+    copies: category.toUpperCase(),
     subtotal: params.amountRupees || "₹0.00",
     discount: "₹0.00",
     tax: "₹0.00",

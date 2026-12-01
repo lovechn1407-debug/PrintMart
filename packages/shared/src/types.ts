@@ -396,6 +396,7 @@ export type MessageTemplateKey =
   | "NO_INK"
   | "UNKNOWN_ERROR"
   | "REFUND_SUCCESS"
+  | "CUSTOM_MESSAGE"
   | "ADMIN_ALERT";
 
 export interface StoredMessageTemplate {

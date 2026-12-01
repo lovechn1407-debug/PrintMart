@@ -68,17 +68,23 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const fullText = [
-        `Hi ${name},`,
-        ``,
-        message,
-        ``,
-        `Print Job: ${record.documentName} (${record.jobId})`,
-        `- PrintMart Support`,
-      ].join("\n");
+      const renderedCustom = await renderStoredTemplate("CUSTOM_MESSAGE", {
+        customerName: name,
+        customMessage: message,
+        documentName: record.documentName,
+        jobId: record.jobId,
+        orderId: record.orderId || "-",
+        machineName: record.machineName,
+        machineId: record.machineId,
+        totalPages: String(record.totalPagesToPrint || 1),
+        copies: String(record.copies || 1),
+        colorMode: String(record.colorMode || "bw").toUpperCase(),
+        amountRupees,
+        time: new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      });
 
       const waRes = viaWhatsapp && whatsapp
-        ? await sendWhatsappMessage(whatsapp, fullText)
+        ? await sendWhatsappMessage(whatsapp, renderedCustom.body)
         : { ok: false, error: viaWhatsapp ? "User WhatsApp number not available" : undefined };
 
       const emailOk =
@@ -86,12 +92,18 @@ export async function POST(req: NextRequest) {
           ? await sendNotificationEmail({
               toEmail: email,
               toName: name,
-              subject: `PrintMart Support Update (${record.jobId})`,
-              title: "Message from PrintMart Support",
-              message: stripWhatsappFormattingForEmail(fullText),
+              subject: renderedCustom.subject,
+              title: "PrintMart Support Update",
+              subtitle: `Support message regarding job ${record.jobId}`,
+              highlightLabel: "Support Update",
+              highlightValue: record.documentName,
+              message: stripWhatsappFormattingForEmail(renderedCustom.body),
+              category: "custom",
               jobId: record.jobId,
               orderId: record.orderId,
               documentName: record.documentName,
+              machineName: record.machineName,
+              specs: `${record.totalPagesToPrint} pg × ${record.copies} (${String(record.colorMode).toUpperCase()})`,
               amountRupees,
               customTemplateId: waSettings.emailNoticeTemplateId,
             })
@@ -141,16 +153,22 @@ export async function POST(req: NextRequest) {
         whatsapp
           ? sendWhatsappMessage(whatsapp, rendered.body)
           : Promise.resolve({ ok: false, error: "No WhatsApp number on user profile" }),
-        email
+            email
           ? sendNotificationEmail({
               toEmail: email,
               toName: name,
               subject: rendered.subject,
-              title: "Refund Amount Refunded",
+              title: "Refund Amount Refunded!",
+              subtitle: "Your payment refund has been completed.",
+              highlightLabel: "Refunded Amount",
+              highlightValue: `${amountRupees} • REFUNDED`,
               message: stripWhatsappFormattingForEmail(rendered.body),
+              category: "refund",
               jobId: record.jobId,
               orderId: record.orderId,
               documentName: record.documentName,
+              machineName: record.machineName,
+              specs: `${record.totalPagesToPrint} pg × ${record.copies} (${String(record.colorMode).toUpperCase()})`,
               amountRupees,
               customTemplateId: waSettings.emailNoticeTemplateId,
             })

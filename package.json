@@ -7,11 +7,15 @@
     "apps/*"
   ],
   "scripts": {
+    "start": "sh -c 'if [ ! -d services/whatsapp-server/node_modules ]; then npm --prefix services/whatsapp-server install --no-audit --no-fund; fi && exec node services/whatsapp-server/index.js'",
     "build": "npm run build --workspace=@printmart/shared && npm run build --workspace=@printmart/web",
     "build:web": "npm run build --workspace=@printmart/web",
     "build:kiosk": "npm run build --workspace=@printmart/kiosk",
     "dev:web": "npm run dev --workspace=@printmart/web",
     "dev:kiosk": "npm run dev --workspace=@printmart/kiosk"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

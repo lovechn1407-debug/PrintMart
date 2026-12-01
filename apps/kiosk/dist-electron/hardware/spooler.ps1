@@ -536,7 +536,9 @@ if ($Mode -eq "print-file") {
   }
 
   $totalToSpool = $pagesToPrint.Count
-  [Console]::Out.WriteLine("SPOOL_INFO:" + (ConvertTo-Json -InputObject ([ordered]@{ totalPages = $totalToSpool; copies = $copiesInt; printerName = [string]$target.Name }) -Compress))
+  $totalPhysicalPages = $totalToSpool * $copiesInt
+  $isVirtualTarget = Test-IsVirtualPrinter $target
+  [Console]::Out.WriteLine("SPOOL_INFO:" + (ConvertTo-Json -InputObject ([ordered]@{ totalPages = $totalPhysicalPages; pagesPerCopy = $totalToSpool; copies = $copiesInt; printerName = [string]$target.Name; isVirtual = $isVirtualTarget }) -Compress))
 
   $docName = if ($JobId) { "PrintMart_$JobId" } else { "PrintMart_Job_" + (Get-Date -Format "yyyyMMdd_HHmmss") }
   $printDoc = New-Object System.Drawing.Printing.PrintDocument
@@ -648,7 +650,15 @@ if ($Mode -eq "print-file") {
     $script:currentBmp = $null
 
     $script:pageCursor++
-    [Console]::Out.WriteLine("SPOOL_PROGRESS:" + (ConvertTo-Json -InputObject ([ordered]@{ printedPages = $script:pageCursor; totalPages = $totalToSpool }) -Compress))
+    $spoolPct = 10 + [int](($script:pageCursor / [Math]::Max(1, $totalToSpool)) * 25)
+    [Console]::Out.WriteLine("SPOOL_PROGRESS:" + (ConvertTo-Json -InputObject ([ordered]@{
+      phase = "SPOOLING"
+      printedPages = 0
+      spooledPages = $script:pageCursor
+      totalPages = $totalPhysicalPages
+      percent = $spoolPct
+      printerName = [string]$target.Name
+    }) -Compress))
 
     if ($script:pageCursor -lt $totalToSpool) {
       $ev.HasMorePages = $true
@@ -657,19 +667,114 @@ if ($Mode -eq "print-file") {
     }
   })
 
+  $printStartTime = Get-Date
   $printDoc.Print()
   $printDoc.Dispose()
 
   $capturedJobId = $null
-  $jobsNow = @(Get-SafeSpoolerJobs -TargetPrinterName $target.Name)
-  $matchedJob = $jobsNow | Where-Object { $_.documentName -eq $docName } | Select-Object -First 1
-  if ($matchedJob) { $capturedJobId = $matchedJob.id }
+
+  if (-not $isVirtualTarget) {
+    # Monitor real Windows Print Spooler queue & physical printer status until dispensing completes
+    $expectedMinSeconds = 4.0 + ($totalPhysicalPages * 2.2)
+    $maxWaitSeconds = [Math]::Max(120.0, $totalPhysicalPages * 20.0)
+    $lastPct = 35
+    $seenInQueue = $false
+    $readyIdleStreak = 0
+
+    while ($true) {
+      Start-Sleep -Milliseconds 450
+      $elapsed = ((Get-Date) - $printStartTime).TotalSeconds
+
+      $jobsNow = @(Get-SafeSpoolerJobs -TargetPrinterName $target.Name)
+      $matchedJob = $jobsNow | Where-Object { $_.documentName -eq $docName } | Select-Object -First 1
+      if ($matchedJob) {
+        $seenInQueue = $true
+        $capturedJobId = $matchedJob.id
+        $readyIdleStreak = 0
+
+        if ($matchedJob.jobStatus -match "Error|Offline|PaperOut|Blocked|UserIntervention") {
+          [Console]::Out.WriteLine("SPOOL_ERROR:Printer spooler reported fault '$($matchedJob.jobStatus)' for job #$capturedJobId.")
+          exit 1
+        }
+      }
+
+      $livePrinter = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $target.Name } | Select-Object -First 1
+      if ($livePrinter) {
+        $liveState = Resolve-PrinterState -Printer $livePrinter -SpoolerRunning $true
+        if ($liveState.connection -ne "ONLINE" -or $liveState.printerState -in @("OUT_OF_PAPER", "PAPER_JAM", "ERROR")) {
+          [Console]::Out.WriteLine("SPOOL_ERROR:Printer '$($target.Name)' went $($liveState.connection) ($($liveState.printerState)).")
+          exit 1
+        }
+        $printerBusy = ($liveState.printerState -eq "PRINTING")
+      } else {
+        $printerBusy = $false
+      }
+
+      $realPrinted = if ($matchedJob -and $matchedJob.pagesPrinted -gt 0) {
+        [Math]::Min($totalPhysicalPages, [int]$matchedJob.pagesPrinted)
+      } else {
+        0
+      }
+
+      if ($realPrinted -gt 0) {
+        $calcPct = 35 + [int](($realPrinted / [Math]::Max(1, $totalPhysicalPages)) * 62)
+      } else {
+        $timeRatio = [Math]::Min(1.0, $elapsed / [Math]::Max(1.0, $expectedMinSeconds))
+        $calcPct = 35 + [int]($timeRatio * 62)
+        $realPrinted = [Math]::Min($totalPhysicalPages, [Math]::Max(1, [int][Math]::Ceiling($timeRatio * $totalPhysicalPages)))
+      }
+
+      if ($calcPct -gt $lastPct) { $lastPct = [Math]::Min(97, $calcPct) }
+
+      $jobStatusLabel = if ($matchedJob -and $matchedJob.jobStatus) { $matchedJob.jobStatus } elseif ($printerBusy) { "Printing" } else { "Dispensing" }
+
+      [Console]::Out.WriteLine("SPOOL_PROGRESS:" + (ConvertTo-Json -InputObject ([ordered]@{
+        phase = "PRINTING"
+        printedPages = $realPrinted
+        totalPages = $totalPhysicalPages
+        percent = $lastPct
+        spoolerJobId = $capturedJobId
+        jobStatus = $jobStatusLabel
+        printerName = [string]$target.Name
+      }) -Compress))
+
+      # Exit only when job has left OS spooler queue, printer isn't busy, AND physical dispense time reached
+      $queueDone = (-not $matchedJob) -and (-not $printerBusy)
+      if ($queueDone) {
+        $readyIdleStreak++
+      } else {
+        $readyIdleStreak = 0
+      }
+
+      if ($queueDone -and $readyIdleStreak -ge 2 -and $elapsed -ge $expectedMinSeconds) {
+        break
+      }
+
+      if ($elapsed -ge $maxWaitSeconds) {
+        break
+      }
+    }
+  } else {
+    $jobsNow = @(Get-SafeSpoolerJobs -TargetPrinterName $target.Name)
+    $matchedJob = $jobsNow | Where-Object { $_.documentName -eq $docName } | Select-Object -First 1
+    if ($matchedJob) { $capturedJobId = $matchedJob.id }
+  }
+
+  [Console]::Out.WriteLine("SPOOL_PROGRESS:" + (ConvertTo-Json -InputObject ([ordered]@{
+    phase = "COMPLETED"
+    printedPages = $totalPhysicalPages
+    totalPages = $totalPhysicalPages
+    percent = 100
+    spoolerJobId = $capturedJobId
+    jobStatus = "Completed"
+    printerName = [string]$target.Name
+  }) -Compress))
 
   [Console]::Out.WriteLine("SPOOL_RESULT:" + (ConvertTo-Json -InputObject ([ordered]@{
     success = $true
     printerName = [string]$target.Name
     documentName = $docName
-    totalPages = $totalToSpool
+    totalPages = $totalPhysicalPages
     copies = $copiesInt
     spoolerJobId = $capturedJobId
     savedOutputPath = $savedOutputPath

@@ -33,12 +33,14 @@ export function PrintingProgressScreen({
 }: PrintingProgressScreenProps) {
   const [pagesPrinted, setPagesPrinted] = useState<number>(0);
   const [totalPages, setTotalPages] = useState<number>(
-    Math.max(1, jobDetails.configuration?.totalPagesToPrint || 1)
+    Math.max(1, (jobDetails.configuration?.totalPagesToPrint || 1) * (jobDetails.configuration?.copies || 1))
   );
+  const [livePercent, setLivePercent] = useState<number>(0);
   const [statusPhase, setStatusPhase] = useState<"STREAMING" | "SPOOLING" | "PRINTING" | "COMPLETED" | "ERROR">("STREAMING");
   const [currentDocName, setCurrentDocName] = useState<string>(jobDetails.documentName || "Document");
   const [spoolerJobId, setSpoolerJobId] = useState<number | null>(null);
   const [printerName, setPrinterName] = useState<string>("");
+  const [jobStatusLabel, setJobStatusLabel] = useState<string>("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const startedRef = useRef<boolean>(false);
 
@@ -46,6 +48,7 @@ export function PrintingProgressScreen({
     const kioskApi = (window as any).kioskApi;
     setErrorMessage(null);
     setPagesPrinted(0);
+    setLivePercent(5);
     setStatusPhase("STREAMING");
 
     if (!kioskApi?.printJob) {
@@ -67,6 +70,7 @@ export function PrintingProgressScreen({
         if (res.printerName) setPrinterName(res.printerName);
         if (res.totalPages) setTotalPages(res.totalPages);
         setPagesPrinted(res.totalPages || totalPages);
+        setLivePercent(100);
         setStatusPhase("COMPLETED");
         setTimeout(() => onComplete(), 3500);
       } else {
@@ -88,12 +92,18 @@ export function PrintingProgressScreen({
         if (data.jobId !== jobDetails.jobId) return;
         if (typeof data.printedPages === "number") setPagesPrinted(data.printedPages);
         if (typeof data.totalPages === "number" && data.totalPages > 0) setTotalPages(data.totalPages);
+        if (typeof data.percent === "number") setLivePercent(data.percent);
         if (data.currentDocument) setCurrentDocName(data.currentDocument);
         if (data.spoolerJobId) setSpoolerJobId(data.spoolerJobId);
+        if (data.printerName) setPrinterName(data.printerName);
+        if (data.jobStatus) setJobStatusLabel(data.jobStatus);
         if (data.status === "DOWNLOADING") setStatusPhase("STREAMING");
         else if (data.status === "SPOOLING") setStatusPhase("SPOOLING");
         else if (data.status === "PRINTING") setStatusPhase("PRINTING");
-        else if (data.status === "COMPLETED") setStatusPhase("COMPLETED");
+        else if (data.status === "COMPLETED") {
+          // Wait for printJob promise resolution before showing 100% completed unless already done
+          setLivePercent((prev) => Math.max(prev, 99));
+        }
       });
     }
 
@@ -109,9 +119,7 @@ export function PrintingProgressScreen({
 
   const isCompleted = statusPhase === "COMPLETED";
   const isError = statusPhase === "ERROR";
-  const percentage = isCompleted
-    ? 100
-    : Math.min(100, Math.round((pagesPrinted / Math.max(1, totalPages)) * 100));
+  const percentage = isCompleted ? 100 : Math.min(99, Math.max(0, Math.round(livePercent)));
 
   const isColor = String(jobDetails.configuration?.colorMode || "").toLowerCase() === "color";
   const isDuplex = String(jobDetails.configuration?.simplexDuplex || "").toLowerCase() === "duplex";
@@ -185,23 +193,33 @@ export function PrintingProgressScreen({
                 ? "Printing Complete"
                 : statusPhase === "STREAMING"
                 ? "Streaming Encrypted PDF"
-                : "Windows Spooler Active"}
+                : statusPhase === "SPOOLING"
+                ? "Spooling to Printer Queue"
+                : jobStatusLabel
+                ? `Printer: ${jobStatusLabel}`
+                : "Printing on Hardware"}
             </span>
             <h1 className="text-xl sm:text-2xl font-bold text-[#1c1c1c] tracking-tight">
               {isError
                 ? "Printer Connection Error"
                 : isCompleted
                 ? "Please Collect Your Prints"
-                : "Dispensing Document..."}
+                : statusPhase === "STREAMING"
+                ? "Preparing Document..."
+                : statusPhase === "SPOOLING"
+                ? "Sending to Print Spooler..."
+                : "Printing Your Pages..."}
             </h1>
             <p className="text-xs sm:text-[13px] text-neutral-600 max-w-sm mx-auto leading-relaxed">
               {isError
                 ? errorMessage
                 : isCompleted
-                ? `Your document has been spooled to ${printerName || "printer"} and dispensed.`
+                ? `All ${totalPages} pages printed cleanly on ${printerName || "printer"}.`
                 : statusPhase === "STREAMING"
                 ? `Downloading "${currentDocName}" from cloud vault...`
-                : `Spooling page ${pagesPrinted} of ${totalPages} (${currentDocName})...`}
+                : statusPhase === "SPOOLING"
+                ? `Queuing "${currentDocName}" into ${printerName || "Windows Print Spooler"}...`
+                : `Printing page ${pagesPrinted} of ${totalPages} on ${printerName || "printer"}... Keep tray clear.`}
             </p>
           </div>
 
@@ -212,8 +230,12 @@ export function PrintingProgressScreen({
                 <span className="flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-neutral-500" />
                   <span>
-                    {pagesPrinted} of {totalPages} pages spooled
-                    {spoolerJobId ? ` (Spooler #${spoolerJobId})` : ""}
+                    {statusPhase === "STREAMING"
+                      ? "Downloading document..."
+                      : statusPhase === "SPOOLING"
+                      ? `Spooling to queue (${totalPages} pages)`
+                      : `Page ${pagesPrinted} of ${totalPages} printed`}
+                    {spoolerJobId ? ` • Job #${spoolerJobId}` : ""}
                   </span>
                 </span>
                 <span className="font-mono font-bold text-[#0c831f] text-sm">

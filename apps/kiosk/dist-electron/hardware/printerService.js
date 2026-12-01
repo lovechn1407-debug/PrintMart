@@ -305,7 +305,13 @@ class PrinterService {
                         const info = JSON.parse(line.slice("SPOOL_INFO:".length));
                         if (info.totalPages)
                             totalPages = info.totalPages;
-                        onProgress(0, totalPages, null);
+                        onProgress({
+                            printedPages: 0,
+                            totalPages,
+                            percent: 10,
+                            phase: "SPOOLING",
+                            printerName: info.printerName,
+                        });
                     }
                     catch { }
                 }
@@ -313,7 +319,15 @@ class PrinterService {
                     try {
                         const prog = JSON.parse(line.slice("SPOOL_PROGRESS:".length));
                         totalPages = prog.totalPages || totalPages;
-                        onProgress(prog.printedPages, totalPages, null);
+                        onProgress({
+                            printedPages: Number(prog.printedPages || 0),
+                            totalPages,
+                            percent: typeof prog.percent === "number" ? prog.percent : undefined,
+                            phase: prog.phase || "PRINTING",
+                            spoolerJobId: prog.spoolerJobId || null,
+                            jobStatus: prog.jobStatus,
+                            printerName: prog.printerName,
+                        });
                     }
                     catch { }
                 }

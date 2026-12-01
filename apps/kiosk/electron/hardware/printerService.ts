@@ -57,6 +57,16 @@ export interface PrintOptions {
   paperSize?: string;
 }
 
+export interface PrintProgressEvent {
+  printedPages: number;
+  totalPages: number;
+  percent?: number;
+  phase?: "SPOOLING" | "PRINTING" | "COMPLETED";
+  spoolerJobId?: number | null;
+  jobStatus?: string;
+  printerName?: string;
+}
+
 export class PrinterService {
   private selectedPrinter: string = "";
   private isWindows: boolean = process.platform === "win32";
@@ -323,7 +333,7 @@ export class PrinterService {
   async printDocument(
     filePath: string,
     options: PrintOptions,
-    onProgress: (printedPages: number, totalPages: number, spoolerJobId?: number | null) => void
+    onProgress: (progress: PrintProgressEvent) => void
   ): Promise<{
     success: boolean;
     spoolerJobId?: number | null;
@@ -391,13 +401,27 @@ export class PrinterService {
           try {
             const info = JSON.parse(line.slice("SPOOL_INFO:".length));
             if (info.totalPages) totalPages = info.totalPages;
-            onProgress(0, totalPages, null);
+            onProgress({
+              printedPages: 0,
+              totalPages,
+              percent: 10,
+              phase: "SPOOLING",
+              printerName: info.printerName,
+            });
           } catch {}
         } else if (line.startsWith("SPOOL_PROGRESS:")) {
           try {
             const prog = JSON.parse(line.slice("SPOOL_PROGRESS:".length));
             totalPages = prog.totalPages || totalPages;
-            onProgress(prog.printedPages, totalPages, null);
+            onProgress({
+              printedPages: Number(prog.printedPages || 0),
+              totalPages,
+              percent: typeof prog.percent === "number" ? prog.percent : undefined,
+              phase: prog.phase || "PRINTING",
+              spoolerJobId: prog.spoolerJobId || null,
+              jobStatus: prog.jobStatus,
+              printerName: prog.printerName,
+            });
           } catch {}
         } else if (line.startsWith("SPOOL_RESULT:")) {
           try {

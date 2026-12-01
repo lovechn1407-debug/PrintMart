@@ -311,10 +311,12 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
         ? options.documents
         : [{ documentId: options?.documentId, documentName: options?.documentName || "Document.pdf", pageCount: options?.totalPagesToPrint || 1 }];
 
-    const expectedTotalPages = Math.max(
+    const copies = Math.max(1, Number(options?.copies || 1));
+    const singlePassPages = Math.max(
       1,
       (options?.totalPagesToPrint || docsList.reduce((sum, d) => sum + (d.pageCount || 1), 0))
     );
+    const expectedTotalPages = singlePassPages * copies;
 
     await reportJobStatus(jobId, {
       preparationStatus: "DOWNLOADING",
@@ -325,8 +327,10 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
     sendProgress({
       printedPages: 0,
       totalPages: expectedTotalPages,
+      percent: 5,
       status: "DOWNLOADING",
       currentDocument: docsList[0]?.documentName || "Document",
+      printerName: telemetry.printerName,
     });
 
     // Download & verify all documents in the job
@@ -354,14 +358,13 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
 
     await reportJobStatus(jobId, {
       preparationStatus: "READY",
-      printingStatus: "PRINTING",
+      printingStatus: "SPOOLING",
     });
 
     const isColor =
       String(options?.colorMode || "").toLowerCase() === "color";
     const isDuplex =
       String(options?.simplexDuplex || "").toLowerCase() === "duplex";
-    const copies = Math.max(1, Number(options?.copies || 1));
 
     let cumulativePrinted = 0;
     let lastSpoolerJobId: number | null = null;
@@ -385,15 +388,23 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
           pageRange,
           paperSize: options?.paperSize || "A4",
         },
-        (docPrinted, _docTotal, spoolId) => {
-          if (spoolId) lastSpoolerJobId = spoolId;
-          const totalDone = baseOffset + docPrinted;
+        (prog) => {
+          if (prog.spoolerJobId) lastSpoolerJobId = prog.spoolerJobId;
+          const docRatio = (prog.percent !== undefined ? prog.percent : 50) / 100;
+          const overallPct = Math.min(
+            99,
+            Math.round(((i + docRatio) / Math.max(1, localFiles.length)) * 100)
+          );
+          const totalDone = Math.min(expectedTotalPages, baseOffset + prog.printedPages);
           sendProgress({
             printedPages: totalDone,
             totalPages: expectedTotalPages,
-            status: "PRINTING",
+            percent: overallPct,
+            status: prog.phase === "SPOOLING" ? "SPOOLING" : "PRINTING",
             currentDocument: item.name,
             spoolerJobId: lastSpoolerJobId,
+            jobStatus: prog.jobStatus,
+            printerName: prog.printerName || telemetry.printerName,
           });
         }
       );
@@ -407,7 +418,7 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
       }
 
       if (res.spoolerJobId) lastSpoolerJobId = res.spoolerJobId;
-      cumulativePrinted += res.totalPages || item.pageCount;
+      cumulativePrinted += res.totalPages || (item.pageCount * copies);
 
       await reportJobStatus(jobId, {
         printingStatus: "PRINTING",
@@ -428,8 +439,10 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
     sendProgress({
       printedPages: expectedTotalPages,
       totalPages: expectedTotalPages,
+      percent: 100,
       status: "COMPLETED",
       spoolerJobId: lastSpoolerJobId,
+      printerName: telemetry.printerName,
     });
 
     pushHeartbeatNow();

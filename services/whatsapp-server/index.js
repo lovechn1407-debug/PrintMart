@@ -16,6 +16,14 @@ import { Boom } from "@hapi/boom";
 const FALLBACK_WA_VERSION = [2, 3000, 1056670190];
 
 async function resolveLiveWaVersion() {
+  if (process.env.WA_VERSION) {
+    const parts = process.env.WA_VERSION.split(".").map((n) => Number(n.trim()));
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n > 0)) {
+      return parts;
+    }
+  }
+
+  // 1. Live Meta sw.js
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
@@ -32,16 +40,49 @@ async function resolveLiveWaVersion() {
       const m = text.match(/client_revision[^\d]+(\d{7,})/);
       if (m && m[1]) {
         const rev = Number(m[1]);
-        if (Number.isFinite(rev) && rev > 1000000000) {
+        if (Number.isFinite(rev) && rev >= FALLBACK_WA_VERSION[2]) {
           return [2, 3000, rev];
         }
       }
+    } else {
+      console.warn(`[WhatsApp] sw.js returned HTTP ${res.status}`);
     }
-  } catch {}
+  } catch (e) {
+    console.warn("[WhatsApp] sw.js fetch skipped:", e?.message || e);
+  }
 
+  // 2. Reliable GitHub mirror of current WhatsApp Web client_revision
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(
+      "https://raw.githubusercontent.com/wppconnect-team/wa-version/main/versions.json",
+      { signal: ctrl.signal }
+    );
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json();
+      const verStr = String(data?.currentVersion || "");
+      const m = verStr.match(/^(\d+)\.(\d+)\.(\d+)/);
+      if (m) {
+        const parsed = [Number(m[1]), Number(m[2]), Number(m[3])];
+        if (parsed[2] >= FALLBACK_WA_VERSION[2]) {
+          return parsed;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("[WhatsApp] wa-version mirror skipped:", e?.message || e);
+  }
+
+  // 3. Baileys helper ONLY if it genuinely returned isLatest=true
   try {
     const wa = await fetchLatestWaWebVersion({});
-    if (Array.isArray(wa?.version) && wa.version.length === 3) {
+    if (
+      wa?.isLatest === true &&
+      Array.isArray(wa?.version) &&
+      wa.version[2] >= FALLBACK_WA_VERSION[2]
+    ) {
       return wa.version;
     }
   } catch {}

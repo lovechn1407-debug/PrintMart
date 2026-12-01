@@ -6,11 +6,55 @@ import pino from "pino";
 import QRCode from "qrcode";
 import makeWASocket, {
   DisconnectReason,
+  fetchLatestWaWebVersion,
   fetchLatestBaileysVersion,
   useMultiFileAuthState,
-  BufferJSON,
+  Browsers,
 } from "@whiskeysockets/baileys";
 import { Boom } from "@hapi/boom";
+
+const FALLBACK_WA_VERSION = [2, 3000, 1056670190];
+
+async function resolveLiveWaVersion() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch("https://web.whatsapp.com/sw.js", {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const text = await res.text();
+      const m = text.match(/client_revision[^\d]+(\d{7,})/);
+      if (m && m[1]) {
+        const rev = Number(m[1]);
+        if (Number.isFinite(rev) && rev > 1000000000) {
+          return [2, 3000, rev];
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const wa = await fetchLatestWaWebVersion({});
+    if (Array.isArray(wa?.version) && wa.version.length === 3) {
+      return wa.version;
+    }
+  } catch {}
+
+  try {
+    const b = await fetchLatestBaileysVersion();
+    if (Array.isArray(b?.version) && b.version[2] >= FALLBACK_WA_VERSION[2]) {
+      return b.version;
+    }
+  } catch {}
+
+  return FALLBACK_WA_VERSION;
+}
 
 const PORT = Number(process.env.PORT || 3001);
 const API_SECRET = (process.env.API_SECRET || "").trim();
@@ -174,20 +218,15 @@ async function startWhatsAppSocket({ resetSession = false } = {}) {
     });
 
     const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-    let waVersion;
-    try {
-      const latest = await fetchLatestBaileysVersion();
-      waVersion = latest.version;
-    } catch {
-      waVersion = undefined;
-    }
+    const waVersion = await resolveLiveWaVersion();
+    console.log(`[WhatsApp] Connecting with WA Web v${waVersion.join(".")}`);
 
     const client = makeWASocket({
-      ...(waVersion ? { version: waVersion } : {}),
+      version: waVersion,
       logger: pino({ level: "silent" }),
       printQRInTerminal: false,
       auth: authState,
-      browser: ["PrintMart Admin", "Chrome", "120.0.0"],
+      browser: Browsers.ubuntu("Chrome"),
       syncFullHistory: false,
       markOnlineOnConnect: false,
     });
@@ -253,13 +292,17 @@ async function startWhatsAppSocket({ resetSession = false } = {}) {
             lastError: "WhatsApp session logged out. Click Generate QR Code to pair again.",
           });
         } else {
+          // Wipe stale unregistered auth files on 405/401 so pairing restarts cleanly
+          if ((statusCode === 405 || statusCode === 401) && !client.authState?.creds?.registered) {
+            await clearAuthStorage();
+          }
           setState({
             status: "CONNECTING",
-            lastError: errMessage,
+            lastError: `${statusCode || ""} ${errMessage}`.trim(),
           });
           reconnectTimer = setTimeout(() => {
             startWhatsAppSocket({ resetSession: false });
-          }, 3000);
+          }, statusCode === 405 ? 6000 : 3500);
         }
       }
     });

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,6 +12,8 @@ import {
   ShieldAlert,
   Clock,
   Filter,
+  RotateCcw,
+  MessageSquare,
 } from "lucide-react";
 import { ref, onValue, update, remove } from "@/lib/firebase";
 import { database } from "@/lib/firebase";
@@ -90,7 +93,21 @@ export default function AdminErrorsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Link
+            href="/admin/affections"
+            className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold border border-amber-200 transition-all flex items-center gap-1.5"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Affected Jobs &amp; Refunds</span>
+          </Link>
+          <Link
+            href="/admin/whatsapp"
+            className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#0c831f] text-xs font-bold border border-emerald-200 transition-all flex items-center gap-1.5"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>WhatsApp Alerts</span>
+          </Link>
           {errors.some((e) => e.resolved) && (
             <button
               type="button"

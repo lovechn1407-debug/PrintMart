@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
+import { processHardwareFaultIncident } from "@/lib/incidentService";
+import { HardwareFaultType } from "@printmart/shared";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -114,6 +116,37 @@ export async function POST(req: NextRequest) {
     }
 
     await adminDb.ref().update(updates);
+
+    // If kiosk reported FAILED mid-job, automatically log & notify Admin + Customer
+    if (printingStatus === "FAILED") {
+      const reason = String(failureReason || "Printer hardware failure during printing");
+      let faultType: HardwareFaultType = "PRINTER_ERROR";
+      let faultTitle = "Print Job Failed";
+      if (/jam/i.test(reason)) {
+        faultType = "PAPER_JAM";
+        faultTitle = "Paper Jam Detected";
+      } else if (/no paper|out of paper|empty/i.test(reason)) {
+        faultType = "OUT_OF_PAPER";
+        faultTitle = "Paper Tray Empty";
+      } else if (/toner|ink/i.test(reason)) {
+        faultType = "NO_INK";
+        faultTitle = "No Ink / Toner Empty";
+      }
+      await processHardwareFaultIncident({
+        machineId: machineId || job.machineId || "UNKNOWN",
+        fault: {
+          faultType,
+          faultTitle,
+          faultDescription: reason,
+          severity: "CRITICAL",
+          errorCode: `JOB_FAIL_${faultType}`,
+          checkAffectedUsers: true,
+        },
+        forcedJobId: jobId,
+        createErrorLog: true,
+        now,
+      }).catch((e) => console.warn("Failed-job incident notification warning:", e));
+    }
 
     return jsonResponse({
       success: true,

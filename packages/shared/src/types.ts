@@ -5,6 +5,7 @@ export interface UserProfile {
   uid: string;
   displayName: string;
   email: string;
+  whatsappNumber?: string;
   photoURL?: string;
   role: UserRole;
   accountStatus: AccountStatus;
@@ -193,6 +194,9 @@ export type PrintingStatus =
 export interface PrintJob {
   jobId: string;
   userId: string;
+  customerEmail?: string;
+  customerName?: string;
+  customerWhatsapp?: string;
   machineId: string;
   documentId: string;
   documentName: string;
@@ -312,7 +316,9 @@ export interface ErrorLog {
   diagnosticData?: Record<string, any>;
   timestamp: number;
   resolved: boolean;
+  resolvedAt?: number;
   bypassed: boolean;
+  bypassedAt?: number;
 }
 
 export interface AuditLog {
@@ -324,4 +330,62 @@ export interface AuditLog {
   entityId: string;
   details?: Record<string, any>;
   timestamp: number;
+}
+
+export type HardwareFaultType =
+  | "PAPER_JAM"
+  | "OUT_OF_PAPER"
+  | "NO_INK"
+  | "TONER_LOW"
+  | "PRINTER_ERROR"
+  | "DISCONNECTED";
+
+export interface WhatsappSettings {
+  serverUrl: string;
+  apiSecret?: string;
+  adminNumbers: string[];
+  notifyAdminOnError: boolean;
+  notifyUserOnAffectedJob: boolean;
+  emailNoticeTemplateId?: string;
+  updatedAt?: number;
+}
+
+export interface AffectedJobCustomMessage {
+  id: string;
+  message: string;
+  viaWhatsapp: boolean;
+  viaEmail: boolean;
+  whatsappSent: boolean;
+  emailSent: boolean;
+  sentAt: number;
+}
+
+export interface AffectedPrintJob {
+  affectionId: string;
+  jobId: string;
+  orderId?: string;
+  machineId: string;
+  machineName: string;
+  userId: string;
+  customerName: string;
+  customerEmail?: string;
+  customerWhatsapp?: string;
+  documentName: string;
+  totalPagesToPrint: number;
+  colorMode: string;
+  copies: number;
+  finalPayablePaise: number;
+  faultType: HardwareFaultType;
+  faultTitle: string;
+  faultDescription: string;
+  hardwareDisplay?: string | null;
+  jobTimestamp: number;
+  detectedAt: number;
+  autoWhatsappSent: boolean;
+  autoEmailSent: boolean;
+  refundStatus: "PENDING" | "REFUNDED";
+  refundedAt?: number | null;
+  refundWhatsappSent?: boolean;
+  refundEmailSent?: boolean;
+  customMessages?: AffectedJobCustomMessage[];
 }

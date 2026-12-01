@@ -25,6 +25,8 @@ import {
   LogOut,
   Radio,
   Monitor,
+  MessageSquare,
+  RotateCcw,
 } from "lucide-react";
 import { useAuth } from "@/lib/authContext";
 import { database, ref, onValue } from "@/lib/firebase";
@@ -48,6 +50,7 @@ const navSections: NavSection[] = [
       { label: "Kiosk Ads & Media", href: "/admin/ads", icon: Tv },
       { label: "Remote Overlays", href: "/admin/overlays", icon: MonitorPlay },
       { label: "Error Monitoring", href: "/admin/errors", icon: AlertTriangle },
+      { label: "Job Affections & Refunds", href: "/admin/affections", icon: RotateCcw },
     ],
   },
   {
@@ -63,6 +66,7 @@ const navSections: NavSection[] = [
     title: "SYSTEM & ACCESS",
     items: [
       { label: "Users & Accounts", href: "/admin/users", icon: Users },
+      { label: "WhatsApp & Alerts", href: "/admin/whatsapp", icon: MessageSquare },
       { label: "System Settings", href: "/admin/settings", icon: Settings },
     ],
   },

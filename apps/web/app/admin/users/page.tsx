@@ -202,6 +202,11 @@ export default function AdminUsersPage() {
                               <Mail className="w-3 h-3 text-neutral-400" />
                               {u.email || "No email linked"}
                             </span>
+                            {u.whatsappNumber && (
+                              <span className="text-[10px] font-mono font-semibold text-[#0c831f]">
+                                WA: +{u.whatsappNumber}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>

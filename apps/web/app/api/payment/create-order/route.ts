@@ -121,15 +121,29 @@ export async function POST(req: NextRequest) {
       ? `${documents.length} Documents`
       : docData.originalFilename || "document.pdf";
 
+    // Resolve customer WhatsApp number from payload or saved profile
+    let resolvedWhatsapp =
+      customerPhone && customerPhone !== "9999999999" ? customerPhone : "";
+    if (!resolvedWhatsapp && userId && userId !== "guest_user") {
+      try {
+        const userSnap = await adminDb.ref(`users/${userId}/whatsappNumber`).get();
+        if (userSnap.exists() && userSnap.val()) {
+          resolvedWhatsapp = String(userSnap.val()).trim();
+        }
+      } catch {}
+    }
+
     const printJob: PrintJob & {
       customerEmail?: string;
       customerName?: string;
+      customerWhatsapp?: string;
       emailSent?: boolean;
     } = {
       jobId,
       userId,
       customerEmail: customerEmail || "user@printmart.com",
       customerName: customerName || "Customer",
+      customerWhatsapp: resolvedWhatsapp || undefined,
       emailSent: false,
       machineId: targetMachineId,
       documentId,

@@ -513,7 +513,7 @@ function cleanupCashfreeDom() {
 }
 
 function UserPrintContent() {
-  const { user, signInWithGoogle } = useAuth();
+  const { user, profile, signInWithGoogle } = useAuth();
   const searchParams = useSearchParams();
   const isNewUpload = searchParams.get("new") === "1" || searchParams.get("mode") === "new";
   const requestedDraftId = searchParams.get("draftId");
@@ -1346,7 +1346,7 @@ function UserPrintContent() {
           })),
           configuration: config,
           offerCode: appliedOffer || undefined,
-          customerPhone: "9999999999",
+          customerPhone: profile?.whatsappNumber || "9999999999",
           customerName: user?.displayName || "Customer",
           customerEmail: user?.email || "user@printmart.com",
           metadata: isEditableDoc

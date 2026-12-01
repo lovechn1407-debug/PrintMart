@@ -1,0 +1,21 @@
+{
+  "name": "printmart-whatsapp-server",
+  "version": "1.0.0",
+  "description": "Unofficial WhatsApp Web Multi-Device gateway (Baileys) for PrintMart Render deployment",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^6.7.16",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}

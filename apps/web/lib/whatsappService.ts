@@ -1,4 +1,5 @@
 import { adminDb } from "@/lib/firebaseAdmin";
+import { renderStoredTemplate } from "@/lib/templateServer";
 import { WhatsappSettings } from "@printmart/shared";
 
 /**
@@ -132,21 +133,18 @@ export async function notifyAdminsAboutPrinterError(params: {
     return { sentCount: 0, totalAdmins: cfg.adminNumbers.length };
   }
 
-  const msg = [
-    `⚠️ *PRINTMART KIOSK ALERT*`,
-    ``,
-    `*Machine:* ${params.machineName} (${params.machineId})`,
-    params.location ? `*Location:* ${params.location}` : null,
-    `*Error:* ${params.faultTitle}`,
-    `*Details:* ${params.faultDescription}`,
-    params.hardwareDisplay ? `*Printer LCD:* ${params.hardwareDisplay}` : null,
-    `*Recent Jobs (Last 2m):* ${params.affectedCount}`,
-    `*Time:* ${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}`,
-    ``,
-    `Open Admin > Affected Jobs & Refunds to inspect or issue refunds.`,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const rendered = await renderStoredTemplate("ADMIN_ALERT", {
+    machineId: params.machineId,
+    machineName: params.machineName,
+    location: params.location || "-",
+    faultTitle: params.faultTitle,
+    faultDescription: params.faultDescription,
+    hardwareDisplay: params.hardwareDisplay || "-",
+    affectedCount: String(params.affectedCount),
+    time: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+  });
+
+  const msg = rendered.body;
 
   let sentCount = 0;
   await Promise.all(

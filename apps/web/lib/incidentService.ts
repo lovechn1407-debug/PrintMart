@@ -1,7 +1,11 @@
 import { adminDb } from "@/lib/firebaseAdmin";
 import { sendNotificationEmail } from "@/lib/emailService";
+import { renderStoredTemplate } from "@/lib/templateServer";
 import {
-  buildAffectedJobCustomerMessage,
+  mapFaultTypeToTemplateKey,
+  stripWhatsappFormattingForEmail,
+} from "@/lib/templateService";
+import {
   formatRupeesFromPaise,
   getWhatsappSettings,
   notifyAdminsAboutPrinterError,
@@ -204,30 +208,34 @@ export async function processHardwareFaultIncident(params: {
         let autoEmailSent = false;
 
         if (waSettings.notifyUserOnAffectedJob) {
-          const noticeMsg = buildAffectedJobCustomerMessage({
+          const tplKey = mapFaultTypeToTemplateKey(fault.faultType);
+          const rendered = await renderStoredTemplate(tplKey, {
             customerName,
-            machineName,
             faultTitle: fault.faultTitle,
-            jobId: job.jobId,
-            orderId: job.orderId,
+            machineName,
+            machineId,
             documentName: job.documentName || "document.pdf",
-            totalPages,
-            copies,
-            colorMode,
+            jobId: job.jobId,
+            orderId: job.orderId || "-",
+            totalPages: String(totalPages),
+            copies: String(copies),
+            colorMode: String(colorMode).toUpperCase(),
             amountRupees,
+            hardwareDisplay: printerStatus?.hardwareDisplay || "-",
+            time: new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
           });
 
           const [waRes, emailOk] = await Promise.all([
             customerWhatsapp
-              ? sendWhatsappMessage(customerWhatsapp, noticeMsg)
+              ? sendWhatsappMessage(customerWhatsapp, rendered.body)
               : Promise.resolve({ ok: false }),
             customerEmail
               ? sendNotificationEmail({
                   toEmail: customerEmail,
                   toName: customerName,
-                  subject: `PrintMart Notice: Issue on ${machineName} (${job.jobId})`,
+                  subject: rendered.subject,
                   title: `${fault.faultTitle} — Refund Guarantee`,
-                  message: noticeMsg,
+                  message: stripWhatsappFormattingForEmail(rendered.body),
                   jobId: job.jobId,
                   orderId: job.orderId,
                   documentName: job.documentName || "document.pdf",

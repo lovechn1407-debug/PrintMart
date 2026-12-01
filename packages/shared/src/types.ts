@@ -389,3 +389,20 @@ export interface AffectedPrintJob {
   refundEmailSent?: boolean;
   customMessages?: AffectedJobCustomMessage[];
 }
+
+export type MessageTemplateKey =
+  | "PAPER_JAM"
+  | "OUT_OF_PAPER"
+  | "NO_INK"
+  | "UNKNOWN_ERROR"
+  | "REFUND_SUCCESS"
+  | "ADMIN_ALERT";
+
+export interface StoredMessageTemplate {
+  key: MessageTemplateKey;
+  label: string;
+  description: string;
+  subject: string;
+  body: string;
+  updatedAt?: number;
+}

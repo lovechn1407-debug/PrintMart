@@ -27,6 +27,9 @@ import {
   Monitor,
   MessageSquare,
   RotateCcw,
+  Megaphone,
+  Send,
+  FileText,
 } from "lucide-react";
 import { useAuth } from "@/lib/authContext";
 import { database, ref, onValue } from "@/lib/firebase";
@@ -51,6 +54,7 @@ const navSections: NavSection[] = [
       { label: "Remote Overlays", href: "/admin/overlays", icon: MonitorPlay },
       { label: "Error Monitoring", href: "/admin/errors", icon: AlertTriangle },
       { label: "Job Affections & Refunds", href: "/admin/affections", icon: RotateCcw },
+      { label: "Manual Push", href: "/admin/manual-push", icon: Send },
     ],
   },
   {
@@ -63,9 +67,11 @@ const navSections: NavSection[] = [
     ],
   },
   {
-    title: "SYSTEM & ACCESS",
+    title: "COMMUNICATIONS & ACCESS",
     items: [
       { label: "Users & Accounts", href: "/admin/users", icon: Users },
+      { label: "Broadcast", href: "/admin/broadcast", icon: Megaphone },
+      { label: "Message Templates", href: "/admin/templates", icon: FileText },
       { label: "WhatsApp & Alerts", href: "/admin/whatsapp", icon: MessageSquare },
       { label: "System Settings", href: "/admin/settings", icon: Settings },
     ],

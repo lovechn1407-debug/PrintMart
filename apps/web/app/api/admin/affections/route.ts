@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebaseAdmin";
 import { sendNotificationEmail } from "@/lib/emailService";
+import { renderStoredTemplate } from "@/lib/templateServer";
+import { stripWhatsappFormattingForEmail } from "@/lib/templateService";
 import {
-  buildRefundCompletedMessage,
   formatRupeesFromPaise,
   getWhatsappSettings,
   sendWhatsappMessage,
@@ -87,7 +88,7 @@ export async function POST(req: NextRequest) {
               toName: name,
               subject: `PrintMart Support Update (${record.jobId})`,
               title: "Message from PrintMart Support",
-              message: fullText,
+              message: stripWhatsappFormattingForEmail(fullText),
               jobId: record.jobId,
               orderId: record.orderId,
               documentName: record.documentName,
@@ -122,25 +123,31 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "refund") {
-      const refundMsg = buildRefundCompletedMessage({
+      const rendered = await renderStoredTemplate("REFUND_SUCCESS", {
         customerName: name,
         jobId: record.jobId,
-        orderId: record.orderId,
+        orderId: record.orderId || "-",
         documentName: record.documentName,
         amountRupees,
+        machineName: record.machineName,
+        machineId: record.machineId,
+        totalPages: String(record.totalPagesToPrint || 1),
+        copies: String(record.copies || 1),
+        colorMode: String(record.colorMode || "bw").toUpperCase(),
+        time: new Date(now).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
       });
 
       const [waRes, emailOk] = await Promise.all([
         whatsapp
-          ? sendWhatsappMessage(whatsapp, refundMsg)
+          ? sendWhatsappMessage(whatsapp, rendered.body)
           : Promise.resolve({ ok: false, error: "No WhatsApp number on user profile" }),
         email
           ? sendNotificationEmail({
               toEmail: email,
               toName: name,
-              subject: `PrintMart Refund Processed (${amountRupees})`,
+              subject: rendered.subject,
               title: "Refund Amount Refunded",
-              message: refundMsg,
+              message: stripWhatsappFormattingForEmail(rendered.body),
               jobId: record.jobId,
               orderId: record.orderId,
               documentName: record.documentName,

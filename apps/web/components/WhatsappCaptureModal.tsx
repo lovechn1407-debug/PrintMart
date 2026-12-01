@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { MessageSquare, CheckCircle2, Phone, X } from "lucide-react";
+import { MessageSquare, CheckCircle2, Phone } from "lucide-react";
 import { useAuth } from "@/lib/authContext";
 import { database, ref, update } from "@/lib/firebase";
 
@@ -26,7 +26,6 @@ export function WhatsappCaptureModal() {
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState<boolean>(false);
-  const [dismissedForSession, setDismissedForSession] = useState<boolean>(false);
 
   const isExcludedRoute =
     pathname?.startsWith("/kiosk") || pathname?.startsWith("/admin");
@@ -36,8 +35,7 @@ export function WhatsappCaptureModal() {
     Boolean(user) &&
     Boolean(profile) &&
     !profile?.whatsappNumber &&
-    !isExcludedRoute &&
-    !dismissedForSession;
+    !isExcludedRoute;
 
   useEffect(() => {
     if (shouldPrompt) {
@@ -83,17 +81,8 @@ export function WhatsappCaptureModal() {
   }
 
   return (
-    <div className="fixed inset-0 z-[150] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150 font-sans">
+    <div className="fixed inset-0 z-[150] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150 font-sans">
       <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border-0 space-y-4 animate-in zoom-in-95 duration-150 relative">
-        <button
-          type="button"
-          onClick={() => setDismissedForSession(true)}
-          aria-label="Remind me later"
-          className="absolute top-3.5 right-3.5 p-1.5 rounded-full text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition-colors cursor-pointer border-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
-
         <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-[#0c831f] flex items-center justify-center mx-auto">
           <MessageSquare className="w-6 h-6" />
         </div>
@@ -139,14 +128,6 @@ export function WhatsappCaptureModal() {
             className="w-full h-11 bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold text-xs sm:text-sm rounded-xl shadow-xs transition-all cursor-pointer border-0 disabled:opacity-50"
           >
             {saving ? "Saving Number..." : "Save WhatsApp Number"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setDismissedForSession(true)}
-            className="w-full py-1.5 text-xs font-medium text-neutral-400 hover:text-neutral-600 transition-colors cursor-pointer border-0 bg-transparent"
-          >
-            Skip for now
           </button>
         </form>
       </div>

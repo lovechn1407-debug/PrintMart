@@ -40,18 +40,33 @@ class PrinterService {
         return this.selectedPrinter;
     }
     getSpoolerScriptPath() {
-        const candidates = [
-            path_1.default.join(__dirname, "spooler.ps1"),
-            path_1.default.join(__dirname, "spooler.ps1").replace("app.asar", "app.asar.unpacked"),
-            path_1.default.resolve(process.cwd(), "electron/hardware/spooler.ps1"),
+        const localInDir = path_1.default.join(__dirname, "spooler.ps1");
+        const unpackedPath = localInDir.replace(/app\.asar([\\/])/i, "app.asar.unpacked$1");
+        const diskCandidates = [
+            unpackedPath,
             path_1.default.resolve(process.cwd(), "dist-electron/hardware/spooler.ps1"),
+            path_1.default.resolve(process.cwd(), "electron/hardware/spooler.ps1"),
+            localInDir,
         ];
-        for (const candidate of candidates) {
+        for (const candidate of diskCandidates) {
+            // Never pass a virtual path inside app.asar directly to powershell.exe
+            if (/app\.asar[\\/]/i.test(candidate))
+                continue;
             if (fs_1.default.existsSync(candidate)) {
                 return candidate;
             }
         }
-        return candidates[0];
+        // Fallback: extract from ASAR archive via Electron's fs to a real temp file on disk
+        if (fs_1.default.existsSync(localInDir)) {
+            const extractedPath = path_1.default.join(this.spoolOutputDir, "spooler.ps1");
+            try {
+                const content = fs_1.default.readFileSync(localInDir);
+                fs_1.default.writeFileSync(extractedPath, content);
+                return extractedPath;
+            }
+            catch { }
+        }
+        return unpackedPath;
     }
     async runSpoolerCmd(args, timeoutMs = 20000) {
         if (!this.isWindows) {

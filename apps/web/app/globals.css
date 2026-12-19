@@ -70,14 +70,40 @@ body {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   CLEAN MODERN CORNER RADII (Refined 8px - 10px, no bulky bubbles)
+   CLEAN MODERN CORNER RADII (Legacy non-admin pages only)
+   Admin panel (.admin-v3-shell) uses pure native HeroUI v3 tokens.
    ───────────────────────────────────────────────────────────── */
-.card,
-[data-slot="card"] {
+:where(body:not(:has(.admin-v3-shell))) .card,
+:where(body:not(:has(.admin-v3-shell))) [data-slot="card"] {
   border-radius: 0.625rem !important;
   border: 1px solid rgba(226, 232, 240, 0.9) !important;
   box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.03) !important;
   background-color: #ffffff !important;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   HEROUI V3 ADMIN SHELL TOKENS (Zero custom CSS boxes/borders)
+   ───────────────────────────────────────────────────────────── */
+.admin-v3-shell {
+  --accent: #0c831f;
+  --accent-foreground: #ffffff;
+  --accent-soft: #e8f6ea;
+  --accent-soft-foreground: #096919;
+  --focus: #0c831f;
+  --success: #0c831f;
+  --success-foreground: #ffffff;
+  --background: #f4f5f7;
+  --surface: #ffffff;
+  --surface-foreground: #14171a;
+  --surface-secondary: #f2f4f6;
+  --surface-tertiary: #e9ecef;
+  --field-background: #f3f5f7;
+  --field-foreground: #14171a;
+  --field-placeholder: #7a838e;
+  --field-radius: 0.75rem;
+  --border: #e5e8ec;
+  --separator: #eceff2;
+  --muted: #656e78;
 }
 
 /* ─────────────────────────────────────────────────────────────

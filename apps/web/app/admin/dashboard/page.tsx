@@ -3,36 +3,30 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  Card,
-  CardHeader,
-  CardBody,
-  Chip,
-  Button,
-  Table,
-  TableHeader,
-  TableColumn,
-  TableBody,
-  TableRow,
-  TableCell,
-} from "@heroui/react";
-import {
   Printer,
   Coins,
   FileSpreadsheet,
   CheckCircle2,
-  AlertTriangle,
-  Clock,
   ArrowUpRight,
-  MapPin,
   Plus,
-  Tv,
   MonitorPlay,
   Copy,
   Check,
 } from "lucide-react";
-import { ref, onValue } from "@/lib/firebase";
-import { database } from "@/lib/firebase";
-import { formatRupees, MachineRecord, PrintJob } from "@printmart/shared";
+import { ref, onValue, database } from "@/lib/firebase";
+import { formatRupees, PrintJob } from "@printmart/shared";
+import {
+  AdminDataTable,
+  AdminEmptyState,
+  AdminPageHeader,
+  AdminStatCard,
+  Button,
+  Card,
+  Chip,
+  Separator,
+  Surface,
+  Table,
+} from "@/components/admin/AdminUI";
 
 export default function AdminDashboardPage() {
   const [machines, setMachines] = useState<any[]>([]);
@@ -41,12 +35,9 @@ export default function AdminDashboardPage() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   useEffect(() => {
-    // Listen to machines
-    const machinesRef = ref(database, "machines");
-    const unsubMachines = onValue(machinesRef, (snap) => {
+    const unsubMachines = onValue(ref(database, "machines"), (snap) => {
       if (snap.exists()) {
-        const data = snap.val();
-        const list = Object.entries(data).map(([key, val]: [string, any]) => ({
+        const list = Object.entries(snap.val()).map(([key, val]: [string, any]) => ({
           ...val,
           machineId: val.machineId || key,
         }));
@@ -56,17 +47,11 @@ export default function AdminDashboardPage() {
       }
     });
 
-    // Listen to printer telemetry
-    const printerRef = ref(database, "machinePrinterStatus");
-    const unsubPrinter = onValue(printerRef, (snap) => {
-      if (snap.exists()) {
-        setPrinterStatuses(snap.val());
-      }
+    const unsubPrinter = onValue(ref(database, "machinePrinterStatus"), (snap) => {
+      if (snap.exists()) setPrinterStatuses(snap.val());
     });
 
-    // Listen to printJobs
-    const jobsRef = ref(database, "printJobs");
-    const unsubJobs = onValue(jobsRef, (snap) => {
+    const unsubJobs = onValue(ref(database, "printJobs"), (snap) => {
       if (snap.exists()) {
         const allJobs = Object.values(snap.val()) as PrintJob[];
         setJobs(allJobs.sort((a, b) => b.createdAt - a.createdAt));
@@ -88,347 +73,423 @@ export default function AdminDashboardPage() {
     setTimeout(() => setCopiedCode(null), 2000);
   };
 
-  // Aggregated Stats
   const onlineMachines = machines.filter((m) => m.status === "ONLINE").length;
-  const offlineMachines = machines.filter((m) => m.status === "OFFLINE" || m.status === "DISABLED").length;
-
-  const totalRevenuePaise = jobs.reduce((sum, j) => {
-    return j.payment?.status === "PAID" ? sum + (j.pricing?.finalPayablePaise || 0) : sum;
-  }, 0);
-
-  const totalPagesPrinted = jobs.reduce((sum, j) => {
-    return j.printing?.status === "COMPLETED" ? sum + (j.printing.printedPages || 0) : sum;
-  }, 0);
-
+  const offlineMachines = machines.filter(
+    (m) => m.status === "OFFLINE" || m.status === "DISABLED"
+  ).length;
+  const totalRevenuePaise = jobs.reduce(
+    (sum, j) => (j.payment?.status === "PAID" ? sum + (j.pricing?.finalPayablePaise || 0) : sum),
+    0
+  );
+  const totalPagesPrinted = jobs.reduce(
+    (sum, j) => (j.printing?.status === "COMPLETED" ? sum + (j.printing.printedPages || 0) : sum),
+    0
+  );
   const completedJobs = jobs.filter((j) => j.printing?.status === "COMPLETED").length;
   const activePrintingJobs = jobs.filter((j) => j.printing?.status === "PRINTING").length;
 
+  const preloadChipColor = (status?: string) => {
+    if (status === "READY") return "success";
+    if (status === "PRELOAD_FAILED") return "danger";
+    return "warning";
+  };
+
   return (
-    <div className="flex flex-col gap-6 font-sans">
-      {/* ── Top Header & Quick Actions ── */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight">
-            Fleet Operations Dashboard
-          </h1>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            Realtime monitoring of campus kiosks, print spoolers, and settled revenue
-          </p>
-        </div>
+    <div className="flex flex-col gap-6">
+      <AdminPageHeader
+        title="Fleet Operations"
+        description="Realtime monitoring of campus kiosks, print spoolers, and settled revenue."
+        actions={
+          <>
+            <Link href="/admin/overlays">
+              <Button variant="secondary" size="sm" className="gap-1.5">
+                <MonitorPlay className="w-3.5 h-3.5" />
+                <span>Overlays</span>
+              </Button>
+            </Link>
+            <Link href="/admin/machines">
+              <Button variant="primary" size="sm" className="gap-1.5">
+                <Plus className="w-3.5 h-3.5" />
+                <span>Manage Machines</span>
+              </Button>
+            </Link>
+          </>
+        }
+      />
 
-        <div className="flex items-center gap-2">
-          <Link
-            href="/admin/overlays"
-            className="px-3 py-1.5 rounded-xl bg-white hover:bg-neutral-100 text-neutral-800 text-xs font-semibold border border-neutral-200/80 shadow-2xs flex items-center gap-1.5 transition-all"
-          >
-            <MonitorPlay className="w-3.5 h-3.5 text-amber-600" />
-            <span>Overlays</span>
-          </Link>
-
-          <Link
-            href="/admin/machines"
-            className="px-3.5 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#0a6e1a] text-white text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Manage Machines</span>
-          </Link>
-        </div>
-      </div>
-
-      {/* ── KPI Stats Cards ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Kiosks */}
-        <div className="bg-white border border-neutral-200/80 rounded-2xl p-4 shadow-2xs flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-neutral-500 uppercase tracking-wider">
-              Vending Fleet
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-[#0c831f] flex items-center justify-center">
-              <Printer className="w-4 h-4" />
-            </div>
-          </div>
-          <div>
-            <span className="text-2xl font-black text-neutral-900">{machines.length}</span>
-            <div className="flex items-center gap-2 mt-1.5">
-              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                {onlineMachines} Online
-              </span>
+      {/* KPI Grid */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <AdminStatCard
+          label="Vending Fleet"
+          value={machines.length}
+          tone="accent"
+          icon={<Printer className="w-5 h-5" />}
+          meta={
+            <>
+              <Chip size="sm" variant="soft" color="success">
+                <Chip.Label className="text-[10px] font-semibold">{onlineMachines} Online</Chip.Label>
+              </Chip>
               {offlineMachines > 0 && (
-                <span className="text-[11px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
-                  {offlineMachines} Attention
-                </span>
+                <Chip size="sm" variant="soft" color="danger">
+                  <Chip.Label className="text-[10px] font-semibold">{offlineMachines} Attention</Chip.Label>
+                </Chip>
               )}
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        />
 
-        {/* Total Revenue */}
-        <div className="bg-white border border-neutral-200/80 rounded-2xl p-4 shadow-2xs flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-neutral-500 uppercase tracking-wider">
-              Gross Revenue
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
-              <Coins className="w-4 h-4" />
-            </div>
-          </div>
-          <div>
-            <span className="text-2xl font-black text-neutral-900">
-              {formatRupees(totalRevenuePaise)}
-            </span>
-            <p className="text-[11px] text-neutral-400 mt-1">Verified payment settlements</p>
-          </div>
-        </div>
+        <AdminStatCard
+          label="Gross Revenue"
+          value={formatRupees(totalRevenuePaise)}
+          tone="warning"
+          icon={<Coins className="w-5 h-5" />}
+          meta={<span className="text-[11px] text-muted">Verified settlements</span>}
+        />
 
-        {/* Total Print Jobs */}
-        <div className="bg-white border border-neutral-200/80 rounded-2xl p-4 shadow-2xs flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-neutral-500 uppercase tracking-wider">
-              Print Jobs
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
-              <FileSpreadsheet className="w-4 h-4" />
-            </div>
-          </div>
-          <div>
-            <span className="text-2xl font-black text-neutral-900">{jobs.length}</span>
-            <div className="flex items-center gap-2 mt-1.5">
-              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                {completedJobs} Printed
-              </span>
+        <AdminStatCard
+          label="Print Jobs"
+          value={jobs.length}
+          tone="default"
+          icon={<FileSpreadsheet className="w-5 h-5" />}
+          meta={
+            <>
+              <Chip size="sm" variant="soft" color="success">
+                <Chip.Label className="text-[10px] font-semibold">{completedJobs} Printed</Chip.Label>
+              </Chip>
               {activePrintingJobs > 0 && (
-                <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
-                  {activePrintingJobs} Active
-                </span>
+                <Chip size="sm" variant="soft" color="accent">
+                  <Chip.Label className="text-[10px] font-semibold">{activePrintingJobs} Active</Chip.Label>
+                </Chip>
               )}
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        />
 
-        {/* Total Pages Printed */}
-        <div className="bg-white border border-neutral-200/80 rounded-2xl p-4 shadow-2xs flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-neutral-500 uppercase tracking-wider">
-              Total Pages
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center">
-              <CheckCircle2 className="w-4 h-4" />
-            </div>
-          </div>
-          <div>
-            <span className="text-2xl font-black text-neutral-900">{totalPagesPrinted}</span>
-            <p className="text-[11px] text-neutral-400 mt-1">Dispensed across all kiosks</p>
-          </div>
-        </div>
+        <AdminStatCard
+          label="Total Pages"
+          value={totalPagesPrinted.toLocaleString()}
+          tone="success"
+          icon={<CheckCircle2 className="w-5 h-5" />}
+          meta={<span className="text-[11px] text-muted">Dispensed across kiosks</span>}
+        />
       </div>
 
-      {/* ── Vending Machines Fleet Table ── */}
-      <div className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden shadow-2xs">
-        <div className="p-4 border-b border-neutral-100 flex items-center justify-between">
-          <div>
-            <h3 className="font-bold text-sm sm:text-base text-neutral-900">Vending Machines Fleet</h3>
-            <p className="text-xs text-neutral-500">Live hardware status, login pair codes, and connectivity</p>
+      {/* Vending Machines Fleet */}
+      <Card variant="default" className="shadow-xs">
+        <Card.Header className="flex flex-row items-center justify-between gap-3 px-4 sm:px-5 pt-4 sm:pt-5 pb-3">
+          <div className="min-w-0">
+            <Card.Title className="text-sm sm:text-base font-bold text-foreground">
+              Vending Machines Fleet
+            </Card.Title>
+            <Card.Description className="text-xs text-muted">
+              Live hardware status, pair codes, and connectivity
+            </Card.Description>
           </div>
-          <Link
-            href="/admin/machines"
-            className="text-xs font-bold text-[#0c831f] hover:text-[#0a6e1a] flex items-center gap-1"
-          >
-            <span>View All ({machines.length})</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
+          <Link href="/admin/machines" className="shrink-0">
+            <Button variant="ghost" size="sm" className="gap-1 text-accent font-semibold">
+              <span>View All ({machines.length})</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Button>
           </Link>
-        </div>
+        </Card.Header>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-neutral-50/70 border-b border-neutral-100 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
-                <th className="py-3 px-4">Machine Name & ID</th>
-                <th className="py-3 px-4">Campus Location</th>
-                <th className="py-3 px-4">Pair Code (Login)</th>
-                <th className="py-3 px-4">Startup Auto-Pair</th>
-                <th className="py-3 px-4">Kiosk Status</th>
-                <th className="py-3 px-4">Printer Telemetry</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100">
-              {machines.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-neutral-400 text-xs">
-                    No vending machines registered yet. Click &quot;Manage Machines&quot; to add one.
-                  </td>
-                </tr>
-              ) : (
-                machines.slice(0, 6).map((m) => {
+        <Separator />
+
+        <Card.Content className="p-0">
+          {machines.length === 0 ? (
+            <AdminEmptyState
+              icon={<Printer className="w-6 h-6" />}
+              title="No vending machines registered"
+              description="Click Manage Machines to register your first kiosk terminal."
+              action={
+                <Link href="/admin/machines">
+                  <Button variant="primary" size="sm">Add Machine</Button>
+                </Link>
+              }
+            />
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block">
+                <AdminDataTable
+                  ariaLabel="Vending machines overview"
+                  columns={[
+                    { key: "name", label: "Machine & ID" },
+                    { key: "location", label: "Location" },
+                    { key: "pair", label: "Pair Code" },
+                    { key: "autopair", label: "Auto-Pair" },
+                    { key: "status", label: "Status" },
+                    { key: "printer", label: "Printer" },
+                    { key: "action", label: "Action", className: "text-right" },
+                  ]}
+                >
+                  {machines.slice(0, 6).map((m) => {
+                    const printer = printerStatuses[m.machineId];
+                    const pairCode = m.pairCode || "123456";
+                    const isAutoPair = m.autoPairEnabled !== false;
+                    return (
+                      <Table.Row key={m.machineId} id={m.machineId}>
+                        <Table.Cell>
+                          <div className="flex flex-col">
+                            <span className="font-semibold text-sm text-foreground">{m.name}</span>
+                            <span className="font-mono text-[11px] text-muted">{m.machineId}</span>
+                          </div>
+                        </Table.Cell>
+                        <Table.Cell className="text-xs text-muted">
+                          {m.location || "Campus Ground Floor"}
+                        </Table.Cell>
+                        <Table.Cell>
+                          <div className="flex items-center gap-1.5">
+                            <Chip size="sm" variant="soft" color="accent">
+                              <Chip.Label className="font-mono font-bold text-xs">{pairCode}</Chip.Label>
+                            </Chip>
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="ghost"
+                              aria-label="Copy pair code"
+                              onPress={() => handleCopy(pairCode)}
+                            >
+                              {copiedCode === pairCode ? (
+                                <Check className="w-3.5 h-3.5 text-success" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5 text-muted" />
+                              )}
+                            </Button>
+                          </div>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Chip size="sm" variant="soft" color={isAutoPair ? "success" : "warning"}>
+                            <Chip.Label className="text-[10px] font-semibold">
+                              {isAutoPair ? "ON" : "Manual"}
+                            </Chip.Label>
+                          </Chip>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Chip
+                            size="sm"
+                            variant="primary"
+                            color={
+                              m.status === "ONLINE"
+                                ? "success"
+                                : m.status === "DISABLED"
+                                ? "danger"
+                                : "warning"
+                            }
+                          >
+                            <Chip.Label className="text-[10px] font-bold">
+                              {m.status || "ONLINE"}
+                            </Chip.Label>
+                          </Chip>
+                        </Table.Cell>
+                        <Table.Cell>
+                          {printer ? (
+                            <div className="flex flex-col text-[11px]">
+                              <span className="font-medium text-foreground truncate max-w-[180px]">
+                                {printer.printerName || "Kiosk Spooler"}
+                              </span>
+                              <span className="text-muted">
+                                {printer.printerState || "READY"} • Paper:{" "}
+                                {printer.paperEmpty ? "EMPTY" : printer.paperStatus || "OK"}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-muted">Ready</span>
+                          )}
+                        </Table.Cell>
+                        <Table.Cell className="text-right">
+                          <Link href="/admin/machines">
+                            <Button size="sm" variant="secondary">Manage</Button>
+                          </Link>
+                        </Table.Cell>
+                      </Table.Row>
+                    );
+                  })}
+                </AdminDataTable>
+              </div>
+
+              {/* Mobile Stacked Cards */}
+              <div className="md:hidden flex flex-col gap-2.5 p-3">
+                {machines.slice(0, 6).map((m) => {
                   const printer = printerStatuses[m.machineId];
                   const pairCode = m.pairCode || "123456";
-                  const isAutoPair = m.autoPairEnabled !== false;
                   return (
-                    <tr key={m.machineId} className="hover:bg-neutral-50/50 transition-colors">
-                      <td className="py-3 px-4">
-                        <div className="flex flex-col">
-                          <span className="font-bold text-neutral-900 text-xs sm:text-sm">{m.name}</span>
-                          <span className="font-mono text-[11px] text-neutral-400">{m.machineId}</span>
+                    <Surface key={m.machineId} variant="secondary" className="rounded-xl p-3.5 flex flex-col gap-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-foreground truncate">{m.name}</p>
+                          <p className="text-[11px] font-mono text-muted">{m.machineId}</p>
                         </div>
-                      </td>
-                      <td className="py-3 px-4 text-neutral-600">
-                        {m.location || "Campus Ground Floor"}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-xs bg-emerald-50 text-[#0c831f] px-2 py-0.5 rounded-lg border border-emerald-200">
-                            {pairCode}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(pairCode)}
-                            className="p-1 rounded text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition-colors cursor-pointer border-0"
-                            title="Copy Pair Code"
+                        <Chip
+                          size="sm"
+                          variant="primary"
+                          color={
+                            m.status === "ONLINE"
+                              ? "success"
+                              : m.status === "DISABLED"
+                              ? "danger"
+                              : "warning"
+                          }
+                        >
+                          <Chip.Label className="text-[10px] font-bold">{m.status || "ONLINE"}</Chip.Label>
+                        </Chip>
+                      </div>
+
+                      <p className="text-xs text-muted">{m.location || "Campus Ground Floor"}</p>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-1.5">
+                          <Chip size="sm" variant="soft" color="accent">
+                            <Chip.Label className="font-mono font-bold text-xs">{pairCode}</Chip.Label>
+                          </Chip>
+                          <Button
+                            isIconOnly
+                            size="sm"
+                            variant="ghost"
+                            aria-label="Copy pair code"
+                            onPress={() => handleCopy(pairCode)}
                           >
                             {copiedCode === pairCode ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <Check className="w-3.5 h-3.5 text-success" />
                             ) : (
-                              <Copy className="w-3.5 h-3.5" />
+                              <Copy className="w-3.5 h-3.5 text-muted" />
                             )}
-                          </button>
+                          </Button>
                         </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            isAutoPair
-                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                              : "bg-amber-50 text-amber-700 border border-amber-200"
-                          }`}
-                        >
-                          {isAutoPair ? "Auto-Pair ON" : "Pair Every Startup"}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            m.status === "ONLINE"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : m.status === "DISABLED"
-                              ? "bg-rose-100 text-rose-800"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {m.status || "ONLINE"}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-neutral-600">
-                        {printer ? (
-                          <div className="flex flex-col text-[11px]">
-                            <span className="font-semibold text-neutral-800">
-                              {printer.printerName || "Kiosk Spooler"}
-                            </span>
-                            <span className="text-neutral-400">
-                              State: <strong className="text-emerald-700 font-bold">{printer.printerState || "READY"}</strong> • Paper: {printer.paperPercentage ? `${printer.paperPercentage}%` : "OK"}
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-neutral-400">Ready</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <Link
-                          href="/admin/machines"
-                          className="px-2.5 py-1 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-xs font-semibold transition-colors"
-                        >
-                          Manage
+                        <Link href="/admin/machines">
+                          <Button size="sm" variant="tertiary">Manage</Button>
                         </Link>
-                      </td>
-                    </tr>
+                      </div>
+                      {printer && (
+                        <p className="text-[11px] text-muted">
+                          {printer.printerName || "Spooler"} • {printer.printerState || "READY"}
+                        </p>
+                      )}
+                    </Surface>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                })}
+              </div>
+            </>
+          )}
+        </Card.Content>
+      </Card>
 
-      {/* ── Recent Print Activity Table ── */}
-      <div className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden shadow-2xs">
-        <div className="p-4 border-b border-neutral-100 flex items-center justify-between">
-          <div>
-            <h3 className="font-bold text-sm sm:text-base text-neutral-900">Recent Print Activity</h3>
-            <p className="text-xs text-neutral-500">Latest customer print jobs and preloads across the network</p>
+      {/* Recent Print Activity */}
+      <Card variant="default" className="shadow-xs">
+        <Card.Header className="flex flex-row items-center justify-between gap-3 px-4 sm:px-5 pt-4 sm:pt-5 pb-3">
+          <div className="min-w-0">
+            <Card.Title className="text-sm sm:text-base font-bold text-foreground">
+              Recent Print Activity
+            </Card.Title>
+            <Card.Description className="text-xs text-muted">
+              Latest customer print jobs and preload states
+            </Card.Description>
           </div>
-          <Link
-            href="/admin/jobs"
-            className="text-xs font-bold text-[#0c831f] hover:text-[#0a6e1a] flex items-center gap-1"
-          >
-            <span>View All Jobs</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
+          <Link href="/admin/jobs" className="shrink-0">
+            <Button variant="ghost" size="sm" className="gap-1 text-accent font-semibold">
+              <span>View All</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Button>
           </Link>
-        </div>
+        </Card.Header>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-neutral-50/70 border-b border-neutral-100 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
-                <th className="py-3 px-4">Job ID</th>
-                <th className="py-3 px-4">Document Name</th>
-                <th className="py-3 px-4">Target Kiosk</th>
-                <th className="py-3 px-4">Amount</th>
-                <th className="py-3 px-4">Preload Status</th>
-                <th className="py-3 px-4">Hardware Output</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100">
-              {jobs.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-neutral-400 text-xs">
-                    No print jobs logged yet.
-                  </td>
-                </tr>
-              ) : (
-                jobs.slice(0, 5).map((j) => (
-                  <tr key={j.jobId} className="hover:bg-neutral-50/50 transition-colors">
-                    <td className="py-3 px-4">
-                      <span className="font-mono font-bold text-xs text-neutral-900">{j.jobId}</span>
-                    </td>
-                    <td className="py-3 px-4 font-medium text-neutral-800 truncate max-w-xs">
-                      {j.documentName}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-neutral-600">
-                      {j.machineId}
-                    </td>
-                    <td className="py-3 px-4 font-bold text-neutral-900">
-                      {formatRupees(j.pricing?.finalPayablePaise || 0)}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          j.preparation?.status === "READY"
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : j.preparation?.status === "PRELOAD_FAILED"
-                            ? "bg-rose-50 text-rose-700 border border-rose-200"
-                            : "bg-amber-50 text-amber-700 border border-amber-200"
-                        }`}
-                      >
-                        {j.preparation?.status || "CREATED"}
+        <Separator />
+
+        <Card.Content className="p-0">
+          {jobs.length === 0 ? (
+            <AdminEmptyState
+              icon={<FileSpreadsheet className="w-6 h-6" />}
+              title="No print jobs logged yet"
+              description="Customer orders and spooler updates will appear here in realtime."
+            />
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block">
+                <AdminDataTable
+                  ariaLabel="Recent print activity"
+                  columns={[
+                    { key: "jobId", label: "Job ID" },
+                    { key: "doc", label: "Document" },
+                    { key: "kiosk", label: "Target Kiosk" },
+                    { key: "amount", label: "Amount" },
+                    { key: "preload", label: "Preload Status" },
+                    { key: "print", label: "Print Status" },
+                  ]}
+                >
+                  {jobs.slice(0, 5).map((j) => (
+                    <Table.Row key={j.jobId} id={j.jobId}>
+                      <Table.Cell className="font-mono font-bold text-xs text-foreground">
+                        {j.jobId}
+                      </Table.Cell>
+                      <Table.Cell className="font-medium text-xs text-foreground max-w-[220px] truncate">
+                        {j.documentName}
+                      </Table.Cell>
+                      <Table.Cell className="font-mono text-xs text-muted">
+                        {j.machineId}
+                      </Table.Cell>
+                      <Table.Cell className="font-bold text-xs tabular-nums">
+                        {formatRupees(j.pricing?.finalPayablePaise || 0)}
+                      </Table.Cell>
+                      <Table.Cell>
+                        <Chip size="sm" variant="soft" color={preloadChipColor(j.preparation?.status)}>
+                          <Chip.Label className="text-[10px] font-bold">
+                            {j.preparation?.status || "CREATED"}
+                          </Chip.Label>
+                        </Chip>
+                      </Table.Cell>
+                      <Table.Cell>
+                        <Chip
+                          size="sm"
+                          variant="soft"
+                          color={j.printing?.status === "COMPLETED" ? "success" : "default"}
+                        >
+                          <Chip.Label className="text-[10px] font-bold">
+                            {j.printing?.status || "QUEUED"}
+                          </Chip.Label>
+                        </Chip>
+                      </Table.Cell>
+                    </Table.Row>
+                  ))}
+                </AdminDataTable>
+              </div>
+
+              {/* Mobile Stacked Cards */}
+              <div className="md:hidden flex flex-col gap-2.5 p-3">
+                {jobs.slice(0, 5).map((j) => (
+                  <Surface key={j.jobId} variant="secondary" className="rounded-xl p-3.5 flex flex-col gap-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-foreground truncate">{j.documentName}</p>
+                        <p className="text-[11px] font-mono text-muted">{j.jobId} • {j.machineId}</p>
+                      </div>
+                      <span className="text-sm font-bold text-foreground tabular-nums shrink-0">
+                        {formatRupees(j.pricing?.finalPayablePaise || 0)}
                       </span>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          j.printing?.status === "COMPLETED"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-neutral-100 text-neutral-700"
-                        }`}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Chip size="sm" variant="soft" color={preloadChipColor(j.preparation?.status)}>
+                        <Chip.Label className="text-[10px] font-bold">
+                          {j.preparation?.status || "CREATED"}
+                        </Chip.Label>
+                      </Chip>
+                      <Chip
+                        size="sm"
+                        variant="soft"
+                        color={j.printing?.status === "COMPLETED" ? "success" : "default"}
                       >
-                        {j.printing?.status || "QUEUED"}
-                      </span>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                        <Chip.Label className="text-[10px] font-bold">
+                          {j.printing?.status || "QUEUED"}
+                        </Chip.Label>
+                      </Chip>
+                    </div>
+                  </Surface>
+                ))}
+              </div>
+            </>
+          )}
+        </Card.Content>
+      </Card>
     </div>
   );
 }

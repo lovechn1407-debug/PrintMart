@@ -4,11 +4,6 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Button,
-  Chip,
-  Avatar,
-} from "@heroui/react";
-import {
   LayoutDashboard,
   Printer,
   Coins,
@@ -23,51 +18,64 @@ import {
   Tv,
   ExternalLink,
   LogOut,
-  Radio,
   Monitor,
   MessageSquare,
   RotateCcw,
   Megaphone,
   Send,
   FileText,
+  Menu,
+  MoreHorizontal,
 } from "lucide-react";
 import { useAuth } from "@/lib/authContext";
 import { database, ref, onValue } from "@/lib/firebase";
+import {
+  Avatar,
+  Button,
+  Card,
+  Chip,
+  Drawer,
+  Separator,
+  Spinner,
+  Surface,
+} from "@/components/admin/AdminUI";
+
+interface NavItem {
+  label: string;
+  shortLabel?: string;
+  href: string;
+  icon: React.ElementType;
+}
 
 interface NavSection {
   title: string;
-  items: {
-    label: string;
-    href: string;
-    icon: React.ElementType;
-    badge?: string;
-  }[];
+  items: NavItem[];
 }
 
 const navSections: NavSection[] = [
   {
-    title: "FLEET & HARDWARE",
+    title: "Fleet & Hardware",
     items: [
-      { label: "Dashboard", href: "/admin/dashboard", icon: LayoutDashboard },
-      { label: "Vending Machines", href: "/admin/machines", icon: Printer },
+      { label: "Dashboard", shortLabel: "Home", href: "/admin/dashboard", icon: LayoutDashboard },
+      { label: "Vending Machines", shortLabel: "Machines", href: "/admin/machines", icon: Printer },
       { label: "Kiosk Ads & Media", href: "/admin/ads", icon: Tv },
       { label: "Remote Overlays", href: "/admin/overlays", icon: MonitorPlay },
       { label: "Error Monitoring", href: "/admin/errors", icon: AlertTriangle },
-      { label: "Job Affections & Refunds", href: "/admin/affections", icon: RotateCcw },
-      { label: "Manual Push", href: "/admin/manual-push", icon: Send },
+      { label: "Affections & Refunds", href: "/admin/affections", icon: RotateCcw },
+      { label: "Manual Push", shortLabel: "Push", href: "/admin/manual-push", icon: Send },
     ],
   },
   {
-    title: "PRICING & COMMERCE",
+    title: "Pricing & Commerce",
     items: [
-      { label: "Pricing Management", href: "/admin/pricing", icon: Coins },
+      { label: "Pricing", href: "/admin/pricing", icon: Coins },
       { label: "Offers & Coupons", href: "/admin/offers", icon: TicketPercent },
-      { label: "Print Jobs", href: "/admin/jobs", icon: FileSpreadsheet },
+      { label: "Print Jobs", shortLabel: "Jobs", href: "/admin/jobs", icon: FileSpreadsheet },
       { label: "Transactions", href: "/admin/transactions", icon: Receipt },
     ],
   },
   {
-    title: "COMMUNICATIONS & ACCESS",
+    title: "Communications & Access",
     items: [
       { label: "Users & Accounts", href: "/admin/users", icon: Users },
       { label: "Broadcast", href: "/admin/broadcast", icon: Megaphone },
@@ -78,13 +86,20 @@ const navSections: NavSection[] = [
   },
 ];
 
+const mobileQuickTabs: NavItem[] = [
+  { label: "Home", href: "/admin/dashboard", icon: LayoutDashboard },
+  { label: "Jobs", href: "/admin/jobs", icon: FileSpreadsheet },
+  { label: "Machines", href: "/admin/machines", icon: Printer },
+  { label: "Push", href: "/admin/manual-push", icon: Send },
+];
+
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, profile, isAdmin, loading, signInWithGoogle, signOut } = useAuth();
+  const { user, profile, loading, signInWithGoogle, signOut } = useAuth();
   const [onlineCount, setOnlineCount] = useState<number>(0);
   const [totalCount, setTotalCount] = useState<number>(0);
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
 
-  // Monitor fleet status for the header
   useEffect(() => {
     const machinesRef = ref(database, "machines");
     const unsub = onValue(machinesRef, (snap) => {
@@ -100,181 +115,382 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     return () => unsub();
   }, []);
 
+  // Close mobile drawer automatically on route change
+  useEffect(() => {
+    setIsDrawerOpen(false);
+  }, [pathname]);
+
+  const activeNavLabel =
+    navSections
+      .flatMap((s) => s.items)
+      .find((i) => i.href === pathname)?.label || "Control Plane";
+
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#faf7ee] text-neutral-800 font-sans">
-        <div className="w-9 h-9 border-3 border-[#0c831f] border-t-transparent rounded-full animate-spin mb-3" />
-        <span className="text-xs font-bold text-neutral-600 tracking-wider uppercase">
+      <div className="admin-v3-shell min-h-dvh flex flex-col items-center justify-center gap-3 bg-background text-foreground font-sans">
+        <Spinner color="accent" size="lg" />
+        <span className="text-xs font-semibold uppercase tracking-wider text-muted">
           Loading Admin Control Plane...
         </span>
       </div>
     );
   }
 
-  // Admin authentication gate
   if (!user) {
     return (
-      <div className="min-h-screen flex flex-col bg-[#faf7ee] text-neutral-900 font-sans">
-        <header className="h-16 px-6 bg-white border-b border-neutral-200 flex items-center justify-between shadow-2xs">
-          <div className="flex items-center gap-3">
+      <div className="admin-v3-shell min-h-dvh flex flex-col bg-background text-foreground font-sans">
+        <Surface variant="default" className="sticky top-0 z-40 h-14 px-4 sm:px-6 flex items-center justify-between shadow-xs">
+          <div className="flex items-center gap-2.5">
             <img src="/brand/printmart-logo.webp" alt="PrintMart" className="h-7 w-auto object-contain" />
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider bg-neutral-900 text-white px-2 py-0.5 rounded-full">
-              Admin Portal
-            </span>
+            <Chip size="sm" variant="primary" color="default">
+              <Chip.Label className="text-[10px] font-semibold uppercase tracking-wider">
+                Admin Portal
+              </Chip.Label>
+            </Chip>
           </div>
-          <Link
-            href="/"
-            className="text-xs font-semibold text-neutral-600 hover:text-neutral-900 flex items-center gap-1.5"
-          >
-            <span>Customer Store</span>
-            <ExternalLink className="w-3.5 h-3.5" />
+          <Link href="/">
+            <Button variant="ghost" size="sm" className="gap-1.5">
+              <span>Store</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Button>
           </Link>
-        </header>
+        </Surface>
 
-        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-[#0c831f] flex items-center justify-center mb-4 shadow-xs border border-emerald-100">
-            <ShieldCheck className="w-8 h-8" />
-          </div>
-          <h2 className="text-xl sm:text-2xl font-bold text-neutral-900 mb-2">
-            Administrator Authentication Required
-          </h2>
-          <p className="text-xs sm:text-sm text-neutral-500 mb-6 max-w-md leading-relaxed">
-            Please sign in with your authorized administrative account to configure vending machines, pricing, and system policies.
-          </p>
-          <Button
-            size="md"
-            className="bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold text-sm px-6 h-11 rounded-xl shadow-xs"
-            onPress={() => signInWithGoogle()}
-          >
-            Sign In with Google
-          </Button>
+        <div className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <Card className="w-full max-w-md shadow-sm" variant="default">
+            <Card.Content className="p-6 sm:p-8 flex flex-col items-center text-center gap-5">
+              <div className="w-16 h-16 rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
+                <ShieldCheck className="w-8 h-8" />
+              </div>
+              <div className="space-y-1.5">
+                <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
+                  Administrator Sign In
+                </h1>
+                <p className="text-xs sm:text-sm text-muted leading-relaxed">
+                  Authenticate with your authorized Google account to manage campus kiosks, pricing, orders, and notifications.
+                </p>
+              </div>
+              <Separator />
+              <Button
+                variant="primary"
+                size="lg"
+                fullWidth
+                onPress={() => signInWithGoogle()}
+                className="font-semibold"
+              >
+                Sign In with Google
+              </Button>
+            </Card.Content>
+          </Card>
         </div>
       </div>
     );
   }
 
   const rawPhoto = profile?.photoURL || user?.photoURL;
-  const userInitials = (profile?.displayName || user?.displayName || user?.email || "A")
-    .charAt(0)
-    .toUpperCase();
+  const userName = profile?.displayName || user?.displayName || "Admin User";
+  const userInitials = (userName || user?.email || "A").charAt(0).toUpperCase();
+
+  const renderNavContent = (onSelect?: () => void) => (
+    <div className="flex flex-col gap-5">
+      {navSections.map((section) => (
+        <div key={section.title} className="flex flex-col gap-1">
+          <span className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-muted">
+            {section.title}
+          </span>
+          <div className="flex flex-col gap-0.5">
+            {section.items.map((item) => {
+              const Icon = item.icon;
+              const isActive = pathname === item.href;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={onSelect}
+                  className="block"
+                >
+                  <Button
+                    variant={isActive ? "primary" : "ghost"}
+                    size="sm"
+                    fullWidth
+                    className={`justify-start gap-2.5 h-9 px-3 font-medium ${
+                      isActive ? "font-semibold shadow-xs" : "text-muted hover:text-foreground"
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </Button>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f8f9fa] text-neutral-900 font-sans selection:bg-emerald-100 selection:text-emerald-900">
-      {/* ── Executive Top Header ── */}
-      <header className="sticky top-0 z-50 bg-white border-b border-neutral-200/90 h-15 px-4 sm:px-6 flex items-center justify-between shadow-2xs">
-        {/* Left: Brand & Admin Console Identifier */}
-        <div className="flex items-center gap-3">
-          <Link href="/admin/dashboard" className="flex items-center gap-2.5">
-            <img src="/brand/printmart-logo.webp" alt="PrintMart" className="h-7 w-auto object-contain" />
-            <span className="hidden sm:inline-flex text-[10px] font-mono font-bold uppercase tracking-wider bg-neutral-950 text-white px-2 py-0.5 rounded-full shadow-2xs">
-              Control Plane
-            </span>
+    <div className="admin-v3-shell min-h-dvh flex bg-background text-foreground font-sans">
+      {/* ── Desktop Permanent Sidebar (lg+) ── */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-68 shrink-0 sticky top-0 h-dvh bg-surface shadow-xs z-30">
+        <div className="h-16 px-4 flex items-center justify-between shrink-0">
+          <Link href="/admin/dashboard" className="flex items-center gap-2.5 min-w-0">
+            <img src="/brand/printmart-logo.webp" alt="PrintMart" className="h-7 w-auto object-contain shrink-0" />
+            <Chip size="sm" variant="soft" color="accent">
+              <Chip.Label className="text-[10px] font-bold uppercase tracking-wider">
+                Admin
+              </Chip.Label>
+            </Chip>
           </Link>
-
-          {/* Realtime Fleet Status Pill */}
-          <div className="hidden lg:flex items-center gap-2 pl-3 border-l border-neutral-200 text-xs">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="font-semibold text-neutral-700">
-              Fleet: <strong className="text-emerald-700 font-bold">{onlineCount} Online</strong> of {totalCount} Kiosks
-            </span>
-          </div>
         </div>
 
-        {/* Right: Quick Launch & User Profile */}
-        <div className="flex items-center gap-3">
-          {/* Quick Launch Kiosk Screen */}
-          <Link
-            href="/kiosk"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 text-xs font-semibold transition-all border border-neutral-200/70"
-            title="Open customer kiosk terminal in full screen"
-          >
-            <Monitor className="w-3.5 h-3.5 text-[#0c831f]" />
-            <span>Launch Kiosk</span>
-            <ExternalLink className="w-3 h-3 text-neutral-400" />
-          </Link>
+        <Separator />
 
-          {/* Customer Store Link */}
-          <Link
-            href="/"
-            className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 text-xs font-medium transition-colors"
-          >
-            <span>Customer Store</span>
-            <ExternalLink className="w-3 h-3 text-neutral-400" />
-          </Link>
+        {/* Live Fleet Summary */}
+        <div className="px-4 py-3">
+          <Surface variant="secondary" className="rounded-xl px-3 py-2 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-muted">Fleet Online</span>
+            <Chip size="sm" variant="soft" color={onlineCount > 0 ? "success" : "warning"}>
+              <span className="w-1.5 h-1.5 rounded-full bg-current mr-1" />
+              <Chip.Label className="text-[11px] font-bold tabular-nums">
+                {onlineCount}/{totalCount}
+              </Chip.Label>
+            </Chip>
+          </Surface>
+        </div>
 
-          {/* Admin User Profile Pill */}
-          <div className="flex items-center gap-2 pl-2 border-l border-neutral-200">
-            <Avatar
-              src={rawPhoto || undefined}
-              name={userInitials}
-              size="sm"
-              className="w-7 h-7 text-xs font-bold bg-[#0c831f] text-white"
-            />
-            <div className="hidden xl:flex flex-col text-left">
-              <span className="text-xs font-bold text-neutral-900 leading-tight truncate max-w-[140px]">
-                {profile?.displayName || user.displayName || "Admin User"}
-              </span>
-              <span className="text-[10px] text-neutral-500 leading-tight">Master Superadmin</span>
+        {/* Scrollable Navigation Links */}
+        <nav className="flex-1 overflow-y-auto px-3 pb-4">
+          {renderNavContent()}
+        </nav>
+
+        <Separator />
+
+        {/* Sidebar Footer Profile & Quick Links */}
+        <div className="p-3 flex flex-col gap-2 shrink-0">
+          <div className="flex items-center gap-1.5">
+            <Link href="/kiosk" target="_blank" rel="noopener noreferrer" className="flex-1">
+              <Button variant="secondary" size="sm" fullWidth className="gap-1.5 text-xs">
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Kiosk</span>
+              </Button>
+            </Link>
+            <Link href="/" className="flex-1">
+              <Button variant="tertiary" size="sm" fullWidth className="gap-1.5 text-xs">
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Store</span>
+              </Button>
+            </Link>
+          </div>
+
+          <Surface variant="secondary" className="rounded-xl p-2 flex items-center gap-2.5">
+            <Avatar size="sm" color="accent" className="shrink-0">
+              {rawPhoto && <Avatar.Image src={rawPhoto} alt={userName} />}
+              <Avatar.Fallback>{userInitials}</Avatar.Fallback>
+            </Avatar>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-foreground truncate">{userName}</p>
+              <p className="text-[10px] text-muted truncate">Superadmin</p>
             </div>
-
-            <button
-              type="button"
-              onClick={() => signOut()}
-              className="p-1.5 text-neutral-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer border-0 ml-1"
-              title="Sign Out"
+            <Button
+              isIconOnly
+              variant="ghost"
+              size="sm"
+              aria-label="Sign out"
+              onPress={() => signOut()}
+              className="text-muted hover:text-danger shrink-0"
             >
               <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+            </Button>
+          </Surface>
         </div>
-      </header>
+      </aside>
 
-      {/* ── Main Layout: Sidebar Navigation + Workspace ── */}
-      <div className="flex-1 flex flex-col md:flex-row max-w-7xl w-full mx-auto px-4 py-5 sm:py-6 gap-6">
-        {/* ── Sidebar Navigation ── */}
-        <aside className="w-full md:w-60 lg:w-64 flex flex-col gap-4 shrink-0">
-          <nav className="flex flex-col gap-4 bg-white border border-neutral-200/80 rounded-2xl p-3 shadow-2xs">
-            {navSections.map((section) => (
-              <div key={section.title} className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold text-neutral-400 tracking-wider uppercase px-2.5 py-1">
-                  {section.title}
-                </span>
+      {/* ── Main Content Area ── */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar (compact on mobile/tablet, contextual on desktop) */}
+        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-surface/90 backdrop-blur-md shadow-xs px-3.5 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Button
+              isIconOnly
+              variant="ghost"
+              size="sm"
+              className="lg:hidden shrink-0"
+              aria-label="Open admin menu"
+              onPress={() => setIsDrawerOpen(true)}
+            >
+              <Menu className="w-5 h-5" />
+            </Button>
 
-                <div className="flex flex-col gap-0.5">
-                  {section.items.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = pathname === item.href;
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        className={`flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all ${
-                          isActive
-                            ? "bg-[#0c831f] text-white shadow-xs"
-                            : "text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100/80"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <Icon className={`w-4 h-4 shrink-0 ${isActive ? "text-white" : "text-neutral-500"}`} />
-                          <span>{item.label}</span>
-                        </div>
-                        {isActive && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-white shadow-xs" />
-                        )}
-                      </Link>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </nav>
-        </aside>
+            <Link href="/admin/dashboard" className="lg:hidden flex items-center shrink-0">
+              <img src="/brand/printmart-logo.webp" alt="PrintMart" className="h-6 w-auto object-contain" />
+            </Link>
 
-        {/* ── Admin Content Workspace ── */}
-        <main className="flex-1 min-w-0">{children}</main>
+            <Separator orientation="vertical" className="h-5 lg:hidden" />
+
+            <span className="text-sm sm:text-base font-bold text-foreground truncate">
+              {activeNavLabel}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <Chip
+              size="sm"
+              variant="soft"
+              color={onlineCount > 0 ? "success" : "warning"}
+              className="lg:hidden"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-current mr-1" />
+              <Chip.Label className="text-[10px] font-bold tabular-nums">
+                {onlineCount}/{totalCount} Live
+              </Chip.Label>
+            </Chip>
+
+            <Link href="/kiosk" target="_blank" rel="noopener noreferrer" className="hidden sm:block lg:hidden">
+              <Button variant="secondary" size="sm" className="gap-1.5">
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Kiosk</span>
+              </Button>
+            </Link>
+
+            <div className="hidden sm:flex lg:hidden items-center gap-1.5">
+              <Avatar size="sm" color="accent">
+                {rawPhoto && <Avatar.Image src={rawPhoto} alt={userName} />}
+                <Avatar.Fallback>{userInitials}</Avatar.Fallback>
+              </Avatar>
+              <Button
+                isIconOnly
+                variant="ghost"
+                size="sm"
+                aria-label="Sign out"
+                onPress={() => signOut()}
+              >
+                <LogOut className="w-4 h-4" />
+              </Button>
+            </div>
+          </div>
+        </header>
+
+        {/* Scrollable Workspace */}
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 lg:pb-8 min-w-0">
+          {children}
+        </main>
       </div>
+
+      {/* ── Mobile Fixed Bottom Quick-Navigation Bar (< lg) ── */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface/95 backdrop-blur-lg shadow-[0_-4px_20px_rgba(0,0,0,0.06)] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="grid grid-cols-5 gap-1">
+          {mobileQuickTabs.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = pathname === tab.href;
+            return (
+              <Link
+                key={tab.href}
+                href={tab.href}
+                className="block"
+              >
+                <Button
+                  variant={isActive ? "primary" : "ghost"}
+                  size="sm"
+                  fullWidth
+                  className={`flex-col h-12 gap-0.5 px-1 rounded-xl ${
+                    isActive ? "font-bold" : "text-muted"
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="text-[10px] leading-none truncate">{tab.label}</span>
+                </Button>
+              </Link>
+            );
+          })}
+
+          <Button
+            variant={isDrawerOpen ? "secondary" : "ghost"}
+            size="sm"
+            fullWidth
+            onPress={() => setIsDrawerOpen(true)}
+            className="flex-col h-12 gap-0.5 px-1 rounded-xl text-muted"
+          >
+            <MoreHorizontal className="w-4 h-4 shrink-0" />
+            <span className="text-[10px] leading-none">More</span>
+          </Button>
+        </div>
+      </nav>
+
+      {/* ── Mobile / Tablet Slide-Over Drawer (Pure HeroUI v3 Drawer) ── */}
+      <Drawer.Backdrop isOpen={isDrawerOpen} onOpenChange={setIsDrawerOpen} variant="blur">
+        <Drawer.Content placement="left" className="admin-v3-shell w-[82vw] max-w-[300px]">
+          <Drawer.Dialog className="h-full flex flex-col bg-surface text-foreground">
+            <Drawer.CloseTrigger />
+            <Drawer.Header className="pb-2">
+              <div className="flex items-center gap-2.5">
+                <img src="/brand/printmart-logo.webp" alt="PrintMart" className="h-6.5 w-auto object-contain" />
+                <Chip size="sm" variant="soft" color="accent">
+                  <Chip.Label className="text-[10px] font-bold uppercase">Admin</Chip.Label>
+                </Chip>
+              </div>
+              <Drawer.Heading className="sr-only">Admin Navigation Menu</Drawer.Heading>
+            </Drawer.Header>
+
+            <Separator />
+
+            <Drawer.Body className="flex-1 overflow-y-auto px-3 py-3">
+              <Surface variant="secondary" className="rounded-xl px-3 py-2 flex items-center justify-between mb-4">
+                <span className="text-xs font-semibold text-muted">Fleet Status</span>
+                <Chip size="sm" variant="soft" color={onlineCount > 0 ? "success" : "warning"}>
+                  <Chip.Label className="text-[10px] font-bold tabular-nums">
+                    {onlineCount} Online / {totalCount}
+                  </Chip.Label>
+                </Chip>
+              </Surface>
+
+              {renderNavContent(() => setIsDrawerOpen(false))}
+            </Drawer.Body>
+
+            <Separator />
+
+            <Drawer.Footer className="flex flex-col gap-2.5 p-3">
+              <div className="grid grid-cols-2 gap-2 w-full">
+                <Link href="/kiosk" target="_blank" rel="noopener noreferrer" onClick={() => setIsDrawerOpen(false)}>
+                  <Button variant="secondary" size="sm" fullWidth className="gap-1.5">
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>Kiosk</span>
+                  </Button>
+                </Link>
+                <Link href="/" onClick={() => setIsDrawerOpen(false)}>
+                  <Button variant="tertiary" size="sm" fullWidth className="gap-1.5">
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Store</span>
+                  </Button>
+                </Link>
+              </div>
+
+              <Surface variant="secondary" className="rounded-xl p-2.5 flex items-center gap-2.5 w-full">
+                <Avatar size="sm" color="accent" className="shrink-0">
+                  {rawPhoto && <Avatar.Image src={rawPhoto} alt={userName} />}
+                  <Avatar.Fallback>{userInitials}</Avatar.Fallback>
+                </Avatar>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-foreground truncate">{userName}</p>
+                  <p className="text-[10px] text-muted truncate">{user.email}</p>
+                </div>
+                <Button
+                  isIconOnly
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Sign out"
+                  onPress={() => {
+                    setIsDrawerOpen(false);
+                    signOut();
+                  }}
+                >
+                  <LogOut className="w-4 h-4 text-danger" />
+                </Button>
+              </Surface>
+            </Drawer.Footer>
+          </Drawer.Dialog>
+        </Drawer.Content>
+      </Drawer.Backdrop>
     </div>
   );
 }

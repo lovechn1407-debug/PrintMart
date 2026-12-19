@@ -1,57 +1,51 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import {
-  TicketPercent,
-  Plus,
-  Users,
-  CheckCircle2,
-  Trash2,
-  Tag,
-  Percent,
-  Coins,
-  Copy,
-  Check,
-  SwitchCamera,
-  ToggleLeft,
-  ToggleRight,
-} from "lucide-react";
-import { ref, onValue, set, remove, update } from "@/lib/firebase";
-import { database } from "@/lib/firebase";
+import { Plus, Users, Trash2, Tag, Copy, Check } from "lucide-react";
+import { ref, onValue, set, remove, update, database } from "@/lib/firebase";
 import { formatRupees, Offer, ReferralCode } from "@printmart/shared";
+import {
+  AdminDataTable,
+  AdminEmptyState,
+  AdminModal,
+  AdminPageHeader,
+  AdminRadioOption,
+  AdminTextField,
+  Button,
+  Card,
+  Chip,
+  RadioGroup,
+  Surface,
+  Table,
+  Tabs,
+} from "@/components/admin/AdminUI";
 
 export default function AdminOffersPage() {
   const [offers, setOffers] = useState<Offer[]>([]);
   const [referrals, setReferrals] = useState<ReferralCode[]>([]);
-  const [activeTab, setActiveTab] = useState<"coupons" | "referrals">("coupons");
+  const [activeTab, setActiveTab] = useState<string>("coupons");
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  // Modals
   const [isOfferModalOpen, setIsOfferModalOpen] = useState<boolean>(false);
   const [isRefModalOpen, setIsRefModalOpen] = useState<boolean>(false);
 
-  // New Coupon Form State
   const [code, setCode] = useState<string>("");
   const [title, setTitle] = useState<string>("");
   const [description, setDescription] = useState<string>("");
   const [discountType, setDiscountType] = useState<"PERCENTAGE" | "FLAT">("PERCENTAGE");
-  const [discountValue, setDiscountValue] = useState<number>(20);
+  const [discountValue, setDiscountValue] = useState<string>("20");
   const [minOrderRupees, setMinOrderRupees] = useState<string>("5.00");
   const [maxDiscountRupees, setMaxDiscountRupees] = useState<string>("50.00");
-  const [usageLimit, setUsageLimit] = useState<number>(1000);
+  const [usageLimit, setUsageLimit] = useState<string>("1000");
 
-  // New Referral State
   const [refCode, setRefCode] = useState<string>("");
-  const [refDiscount, setRefDiscount] = useState<number>(15);
+  const [refDiscount, setRefDiscount] = useState<string>("15");
 
   useEffect(() => {
-    // Listen to offers
-    const offersRef = ref(database, "offers");
-    const unsubOffers = onValue(offersRef, (snap) => {
+    const unsubOffers = onValue(ref(database, "offers"), (snap) => {
       if (snap.exists()) {
         setOffers(Object.values(snap.val()));
       } else {
-        // Initial welcome coupon if empty
         const defaultOffer: Offer = {
           offerId: "OFFER_WELCOME",
           code: "WELCOME50",
@@ -74,14 +68,9 @@ export default function AdminOffersPage() {
       }
     });
 
-    // Listen to referrals
-    const refRef = ref(database, "referrals");
-    const unsubRef = onValue(refRef, (snap) => {
-      if (snap.exists()) {
-        setReferrals(Object.values(snap.val()));
-      } else {
-        setReferrals([]);
-      }
+    const unsubRef = onValue(ref(database, "referrals"), (snap) => {
+      if (snap.exists()) setReferrals(Object.values(snap.val()));
+      else setReferrals([]);
     });
 
     return () => {
@@ -97,15 +86,11 @@ export default function AdminOffersPage() {
   };
 
   const handleToggleOfferActive = async (offerId: string, currentStatus: boolean) => {
-    await update(ref(database, `offers/${offerId}`), {
-      active: !currentStatus,
-    });
+    await update(ref(database, `offers/${offerId}`), { active: !currentStatus });
   };
 
-  const handleCreateOffer = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateOffer = async () => {
     if (!code.trim() || !title.trim()) return;
-
     const offerId = `OFFER_${code.trim().toUpperCase()}`;
     const minOrderPaise = Math.round(parseFloat(minOrderRupees || "0") * 100);
     const maxDiscountPaise = Math.round(parseFloat(maxDiscountRupees || "0") * 100);
@@ -136,10 +121,8 @@ export default function AdminOffersPage() {
     setIsOfferModalOpen(false);
   };
 
-  const handleCreateReferral = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateReferral = async () => {
     if (!refCode.trim()) return;
-
     const cleanCode = refCode.trim().toUpperCase();
     const newRef: ReferralCode = {
       code: cleanCode,
@@ -150,467 +133,390 @@ export default function AdminOffersPage() {
       active: true,
       createdAt: Date.now(),
     };
-
     await set(ref(database, `referrals/${cleanCode}`), newRef);
     setRefCode("");
     setIsRefModalOpen(false);
   };
 
   return (
-    <div className="flex flex-col gap-6 max-w-5xl font-sans">
-      {/* ── Page Header ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-neutral-200/80">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight">
-            Offers, Coupons & Referrals
-          </h1>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            Manage student promo codes, flat vouchers, and viral referral incentives.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {activeTab === "coupons" ? (
-            <button
-              type="button"
-              onClick={() => setIsOfferModalOpen(true)}
-              className="px-4 py-2 bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer border-0"
-            >
+    <div className="flex flex-col gap-5 sm:gap-6">
+      <AdminPageHeader
+        title="Offers, Coupons & Referrals"
+        description="Manage student promo codes, flat vouchers, and campus referral incentives."
+        actions={
+          activeTab === "coupons" ? (
+            <Button variant="primary" size="sm" onPress={() => setIsOfferModalOpen(true)} className="gap-1.5">
               <Plus className="w-4 h-4" />
               <span>Create Coupon</span>
-            </button>
+            </Button>
           ) : (
-            <button
-              type="button"
-              onClick={() => setIsRefModalOpen(true)}
-              className="px-4 py-2 bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer border-0"
-            >
+            <Button variant="primary" size="sm" onPress={() => setIsRefModalOpen(true)} className="gap-1.5">
               <Plus className="w-4 h-4" />
-              <span>Generate Referral Code</span>
-            </button>
-          )}
-        </div>
-      </div>
+              <span>Generate Referral</span>
+            </Button>
+          )
+        }
+      />
 
-      {/* ── Tab Switcher ── */}
-      <div className="flex gap-2 p-1 bg-neutral-200/70 rounded-xl w-fit">
-        <button
-          type="button"
-          onClick={() => setActiveTab("coupons")}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer border-0 flex items-center gap-2 ${
-            activeTab === "coupons"
-              ? "bg-white text-neutral-900 shadow-xs"
-              : "text-neutral-600 hover:text-neutral-900"
-          }`}
-        >
-          <Tag className="w-3.5 h-3.5 text-[#0c831f]" />
-          <span>Promotional Coupons ({offers.length})</span>
-        </button>
+      <Tabs
+        selectedKey={activeTab}
+        onSelectionChange={(k: any) => setActiveTab(String(k))}
+      >
+        <Tabs.ListContainer>
+          <Tabs.List aria-label="Offers sections">
+            <Tabs.Tab id="coupons" className="gap-1.5">
+              <Tag className="w-3.5 h-3.5" />
+              <span>Coupons ({offers.length})</span>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="referrals" className="gap-1.5">
+              <Users className="w-3.5 h-3.5" />
+              <span>Referrals ({referrals.length})</span>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+          </Tabs.List>
+        </Tabs.ListContainer>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab("referrals")}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer border-0 flex items-center gap-2 ${
-            activeTab === "referrals"
-              ? "bg-white text-neutral-900 shadow-xs"
-              : "text-neutral-600 hover:text-neutral-900"
-          }`}
-        >
-          <Users className="w-3.5 h-3.5 text-blue-600" />
-          <span>Referral Codes ({referrals.length})</span>
-        </button>
-      </div>
-
-      {/* ── Tab 1: Coupons Table ── */}
-      {activeTab === "coupons" && (
-        <div className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden shadow-2xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-neutral-50/70 border-b border-neutral-100 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
-                  <th className="py-3 px-4">Coupon Code</th>
-                  <th className="py-3 px-4">Offer Title</th>
-                  <th className="py-3 px-4">Discount</th>
-                  <th className="py-3 px-4">Min Order</th>
-                  <th className="py-3 px-4">Redemptions</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100">
-                {offers.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-8 text-center text-neutral-400 text-xs">
-                      No promo coupons active. Click &quot;Create Coupon&quot; to launch a promotion.
-                    </td>
-                  </tr>
-                ) : (
-                  offers.map((offer) => (
-                    <tr key={offer.offerId} className="hover:bg-neutral-50/50 transition-colors">
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-xs bg-emerald-50 text-[#0c831f] px-2.5 py-1 rounded-lg border border-emerald-200">
-                            {offer.code}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(offer.code)}
-                            className="p-1 rounded text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition-colors cursor-pointer border-0"
-                            title="Copy code"
-                          >
-                            {copiedCode === offer.code ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <div className="flex flex-col">
-                          <span className="font-bold text-neutral-900">{offer.title}</span>
-                          <span className="text-[11px] text-neutral-500">{offer.description}</span>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span className="font-bold text-neutral-900">
-                          {offer.discountType === "PERCENTAGE"
-                            ? `${offer.discountValue}% OFF`
-                            : `₹${offer.discountValue} FLAT`}
-                        </span>
-                        {offer.maxDiscountPaise && offer.discountType === "PERCENTAGE" && (
-                          <span className="text-[10px] text-neutral-400 block">
-                            up to {formatRupees(offer.maxDiscountPaise)}
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4 text-neutral-600 font-semibold">
-                        {formatRupees(offer.minOrderPaise)}
-                      </td>
-
-                      <td className="py-3 px-4 text-neutral-600">
-                        <strong>{offer.currentUsage || 0}</strong> / {offer.globalUsageLimit}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleOfferActive(offer.offerId, Boolean(offer.active))}
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer border-0 transition-all ${
-                            offer.active
-                              ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
-                              : "bg-neutral-100 text-neutral-500 hover:bg-neutral-200"
-                          }`}
-                        >
-                          {offer.active ? "Active" : "Disabled"}
-                        </button>
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => remove(ref(database, `offers/${offer.offerId}`))}
-                          className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer border-0"
-                          title="Delete Coupon"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ── Tab 2: Referrals Table ── */}
-      {activeTab === "referrals" && (
-        <div className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden shadow-2xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-neutral-50/70 border-b border-neutral-100 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
-                  <th className="py-3 px-4">Referral Code</th>
-                  <th className="py-3 px-4">Referee Discount</th>
-                  <th className="py-3 px-4">Referrer Reward</th>
-                  <th className="py-3 px-4">Total Conversions</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100">
-                {referrals.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-8 text-center text-neutral-400 text-xs">
-                      No referral codes created yet. Click &quot;Generate Referral Code&quot; to begin.
-                    </td>
-                  </tr>
-                ) : (
-                  referrals.map((refItem) => (
-                    <tr key={refItem.code} className="hover:bg-neutral-50/50 transition-colors">
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-xs bg-blue-50 text-blue-700 px-2.5 py-1 rounded-lg border border-blue-200">
-                            {refItem.code}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(refItem.code)}
-                            className="p-1 rounded text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition-colors cursor-pointer border-0"
-                            title="Copy code"
-                          >
-                            {copiedCode === refItem.code ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4 font-bold text-neutral-900">
-                        {refItem.refereeDiscountPercent}% OFF first order
-                      </td>
-
-                      <td className="py-3 px-4 font-semibold text-emerald-700">
-                        {formatRupees(refItem.rewardPaise || 500)} in wallet
-                      </td>
-
-                      <td className="py-3 px-4 text-neutral-600">
-                        <strong>{refItem.totalConversions || 0}</strong> successful prints
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                          Active
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => remove(ref(database, `referrals/${refItem.code}`))}
-                          className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer border-0"
-                          title="Delete Referral Code"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ── Modal: Create Coupon ── */}
-      {isOfferModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <form
-            onSubmit={handleCreateOffer}
-            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border-0 space-y-4 animate-in zoom-in-95"
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-neutral-100">
-              <h3 className="font-bold text-base text-neutral-900">Create New Coupon</h3>
-              <button
-                type="button"
-                onClick={() => setIsOfferModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-600 font-bold text-sm cursor-pointer border-0"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-bold text-neutral-800 block mb-1">Coupon Code</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. SEMESTER50"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  className="w-full h-10 px-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs font-mono font-bold uppercase focus:ring-2 focus:ring-[#0c831f] focus:bg-white outline-none"
+        <Tabs.Panel id="coupons" className="pt-4">
+          <Card variant="default" className="shadow-xs">
+            <Card.Content className="p-0">
+              {offers.length === 0 ? (
+                <AdminEmptyState
+                  icon={<Tag className="w-6 h-6" />}
+                  title="No promo coupons active"
+                  description="Click Create Coupon to launch a discount campaign."
                 />
-              </div>
+              ) : (
+                <>
+                  <div className="hidden md:block">
+                    <AdminDataTable
+                      ariaLabel="Promotional coupons"
+                      columns={[
+                        { key: "code", label: "Code" },
+                        { key: "title", label: "Offer" },
+                        { key: "discount", label: "Discount" },
+                        { key: "min", label: "Min Order" },
+                        { key: "usage", label: "Redemptions" },
+                        { key: "status", label: "Status" },
+                        { key: "actions", label: "Actions", className: "text-right" },
+                      ]}
+                    >
+                      {offers.map((offer) => (
+                        <Table.Row key={offer.offerId} id={offer.offerId}>
+                          <Table.Cell>
+                            <div className="flex items-center gap-1.5">
+                              <Chip size="sm" variant="soft" color="accent">
+                                <Chip.Label className="font-mono font-bold">{offer.code}</Chip.Label>
+                              </Chip>
+                              <Button isIconOnly size="sm" variant="ghost" aria-label="Copy" onPress={() => handleCopy(offer.code)}>
+                                {copiedCode === offer.code ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5 text-muted" />}
+                              </Button>
+                            </div>
+                          </Table.Cell>
+                          <Table.Cell>
+                            <div className="flex flex-col">
+                              <span className="font-semibold text-xs text-foreground">{offer.title}</span>
+                              <span className="text-[11px] text-muted">{offer.description}</span>
+                            </div>
+                          </Table.Cell>
+                          <Table.Cell className="text-xs font-bold">
+                            {offer.discountType === "PERCENTAGE"
+                              ? `${offer.discountValue}% OFF`
+                              : `₹${offer.discountValue} FLAT`}
+                            {offer.maxDiscountPaise && offer.discountType === "PERCENTAGE" && (
+                              <span className="text-[10px] text-muted block font-normal">
+                                up to {formatRupees(offer.maxDiscountPaise)}
+                              </span>
+                            )}
+                          </Table.Cell>
+                          <Table.Cell className="text-xs tabular-nums">{formatRupees(offer.minOrderPaise)}</Table.Cell>
+                          <Table.Cell className="text-xs tabular-nums">
+                            <strong>{offer.currentUsage || 0}</strong> / {offer.globalUsageLimit}
+                          </Table.Cell>
+                          <Table.Cell>
+                            <Button
+                              size="sm"
+                              variant={offer.active ? "secondary" : "tertiary"}
+                              onPress={() => handleToggleOfferActive(offer.offerId, Boolean(offer.active))}
+                              className="h-7 text-[11px] font-bold"
+                            >
+                              {offer.active ? "Active" : "Disabled"}
+                            </Button>
+                          </Table.Cell>
+                          <Table.Cell className="text-right">
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="danger-soft"
+                              aria-label="Delete coupon"
+                              onPress={() => remove(ref(database, `offers/${offer.offerId}`))}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </Table.Cell>
+                        </Table.Row>
+                      ))}
+                    </AdminDataTable>
+                  </div>
 
-              <div>
-                <label className="text-xs font-bold text-neutral-800 block mb-1">Title</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Flat 50% Off Exam Prints"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full h-10 px-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs font-medium focus:ring-2 focus:ring-[#0c831f] focus:bg-white outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-neutral-800 block mb-1">Discount Type</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDiscountType("PERCENTAGE")}
-                    className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      discountType === "PERCENTAGE"
-                        ? "bg-emerald-50 text-emerald-800 border-emerald-300"
-                        : "bg-neutral-50 text-neutral-600 border-neutral-200"
-                    }`}
-                  >
-                    % Percentage Discount
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDiscountType("FLAT")}
-                    className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      discountType === "FLAT"
-                        ? "bg-emerald-50 text-emerald-800 border-emerald-300"
-                        : "bg-neutral-50 text-neutral-600 border-neutral-200"
-                    }`}
-                  >
-                    ₹ Flat Amount Off
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-bold text-neutral-800 block mb-1">
-                    {discountType === "PERCENTAGE" ? "Discount %" : "Flat Discount (₹)"}
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max={discountType === "PERCENTAGE" ? "100" : "500"}
-                    required
-                    value={discountValue}
-                    onChange={(e) => setDiscountValue(Number(e.target.value))}
-                    className="w-full h-10 px-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs font-bold focus:ring-2 focus:ring-[#0c831f] focus:bg-white outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-bold text-neutral-800 block mb-1">Min Order (₹)</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    value={minOrderRupees}
-                    onChange={(e) => setMinOrderRupees(e.target.value)}
-                    className="w-full h-10 px-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs font-bold focus:ring-2 focus:ring-[#0c831f] focus:bg-white outline-none"
-                  />
-                </div>
-              </div>
-
-              {discountType === "PERCENTAGE" && (
-                <div>
-                  <label className="text-xs font-bold text-neutral-800 block mb-1">
-                    Max Discount Cap (₹)
-                  </label>
-                  <input
-                    type="number"
-                    step="1"
-                    min="1"
-                    value={maxDiscountRupees}
-                    onChange={(e) => setMaxDiscountRupees(e.target.value)}
-                    className="w-full h-10 px-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs font-bold focus:ring-2 focus:ring-[#0c831f] focus:bg-white outline-none"
-                  />
-                </div>
+                  <div className="md:hidden flex flex-col gap-2.5 p-3">
+                    {offers.map((offer) => (
+                      <Surface key={offer.offerId} variant="secondary" className="rounded-xl p-3.5 flex flex-col gap-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Chip size="sm" variant="soft" color="accent">
+                              <Chip.Label className="font-mono font-bold">{offer.code}</Chip.Label>
+                            </Chip>
+                            <Button isIconOnly size="sm" variant="ghost" aria-label="Copy" onPress={() => handleCopy(offer.code)}>
+                              {copiedCode === offer.code ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5 text-muted" />}
+                            </Button>
+                          </div>
+                          <span className="text-xs font-extrabold text-foreground">
+                            {offer.discountType === "PERCENTAGE"
+                              ? `${offer.discountValue}% OFF`
+                              : `₹${offer.discountValue} FLAT`}
+                          </span>
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold text-foreground">{offer.title}</p>
+                          <p className="text-[11px] text-muted">
+                            Min {formatRupees(offer.minOrderPaise)} • Used {offer.currentUsage || 0}/{offer.globalUsageLimit}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <Button
+                            size="sm"
+                            variant={offer.active ? "primary" : "tertiary"}
+                            onPress={() => handleToggleOfferActive(offer.offerId, Boolean(offer.active))}
+                          >
+                            {offer.active ? "Active" : "Disabled"}
+                          </Button>
+                          <Button
+                            isIconOnly
+                            size="sm"
+                            variant="danger-soft"
+                            aria-label="Delete coupon"
+                            onPress={() => remove(ref(database, `offers/${offer.offerId}`))}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </div>
+                      </Surface>
+                    ))}
+                  </div>
+                </>
               )}
-            </div>
+            </Card.Content>
+          </Card>
+        </Tabs.Panel>
 
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsOfferModalOpen(false)}
-                className="flex-1 py-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-bold cursor-pointer border-0"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-[#0c831f] hover:bg-[#0a6e1a] text-white text-xs font-bold cursor-pointer border-0 shadow-xs"
-              >
-                Create Coupon
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* ── Modal: Create Referral Code ── */}
-      {isRefModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <form
-            onSubmit={handleCreateReferral}
-            className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border-0 space-y-4 animate-in zoom-in-95"
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-neutral-100">
-              <h3 className="font-bold text-base text-neutral-900">Generate Referral Code</h3>
-              <button
-                type="button"
-                onClick={() => setIsRefModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-600 font-bold text-sm cursor-pointer border-0"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-bold text-neutral-800 block mb-1">Referral Code</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. CAMPUS-AMBASSADOR"
-                  value={refCode}
-                  onChange={(e) => setRefCode(e.target.value.toUpperCase())}
-                  className="w-full h-10 px-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs font-mono font-bold uppercase focus:ring-2 focus:ring-[#0c831f] focus:bg-white outline-none"
+        <Tabs.Panel id="referrals" className="pt-4">
+          <Card variant="default" className="shadow-xs">
+            <Card.Content className="p-0">
+              {referrals.length === 0 ? (
+                <AdminEmptyState
+                  icon={<Users className="w-6 h-6" />}
+                  title="No referral codes yet"
+                  description="Click Generate Referral to create your first ambassador code."
                 />
-              </div>
+              ) : (
+                <>
+                  <div className="hidden md:block">
+                    <AdminDataTable
+                      ariaLabel="Referral codes"
+                      columns={[
+                        { key: "code", label: "Referral Code" },
+                        { key: "discount", label: "Referee Discount" },
+                        { key: "reward", label: "Referrer Reward" },
+                        { key: "conv", label: "Conversions" },
+                        { key: "status", label: "Status" },
+                        { key: "actions", label: "Actions", className: "text-right" },
+                      ]}
+                    >
+                      {referrals.map((r) => (
+                        <Table.Row key={r.code} id={r.code}>
+                          <Table.Cell>
+                            <div className="flex items-center gap-1.5">
+                              <Chip size="sm" variant="soft" color="accent">
+                                <Chip.Label className="font-mono font-bold">{r.code}</Chip.Label>
+                              </Chip>
+                              <Button isIconOnly size="sm" variant="ghost" aria-label="Copy" onPress={() => handleCopy(r.code)}>
+                                {copiedCode === r.code ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5 text-muted" />}
+                              </Button>
+                            </div>
+                          </Table.Cell>
+                          <Table.Cell className="text-xs font-bold">{r.refereeDiscountPercent}% OFF first order</Table.Cell>
+                          <Table.Cell className="text-xs font-semibold text-accent">{formatRupees(r.rewardPaise || 500)}</Table.Cell>
+                          <Table.Cell className="text-xs tabular-nums"><strong>{r.totalConversions || 0}</strong> prints</Table.Cell>
+                          <Table.Cell>
+                            <Chip size="sm" variant="soft" color="success">
+                              <Chip.Label className="text-[10px] font-bold">Active</Chip.Label>
+                            </Chip>
+                          </Table.Cell>
+                          <Table.Cell className="text-right">
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="danger-soft"
+                              aria-label="Delete referral"
+                              onPress={() => remove(ref(database, `referrals/${r.code}`))}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          </Table.Cell>
+                        </Table.Row>
+                      ))}
+                    </AdminDataTable>
+                  </div>
 
-              <div>
-                <label className="text-xs font-bold text-neutral-800 block mb-1">
-                  Friend Discount (% Off First Print)
-                </label>
-                <input
-                  type="number"
-                  min="5"
-                  max="50"
-                  required
-                  value={refDiscount}
-                  onChange={(e) => setRefDiscount(Number(e.target.value))}
-                  className="w-full h-10 px-3 bg-neutral-50 rounded-xl border border-neutral-200 text-xs font-bold focus:ring-2 focus:ring-[#0c831f] focus:bg-white outline-none"
-                />
-              </div>
-            </div>
+                  <div className="md:hidden flex flex-col gap-2.5 p-3">
+                    {referrals.map((r) => (
+                      <Surface key={r.code} variant="secondary" className="rounded-xl p-3.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <Chip size="sm" variant="soft" color="accent">
+                            <Chip.Label className="font-mono font-bold">{r.code}</Chip.Label>
+                          </Chip>
+                          <p className="text-xs font-semibold text-foreground">{r.refereeDiscountPercent}% OFF • Reward {formatRupees(r.rewardPaise || 500)}</p>
+                          <p className="text-[11px] text-muted">{r.totalConversions || 0} conversions</p>
+                        </div>
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="danger-soft"
+                          aria-label="Delete"
+                          onPress={() => remove(ref(database, `referrals/${r.code}`))}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </Surface>
+                    ))}
+                  </div>
+                </>
+              )}
+            </Card.Content>
+          </Card>
+        </Tabs.Panel>
+      </Tabs>
 
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsRefModalOpen(false)}
-                className="flex-1 py-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-bold cursor-pointer border-0"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-[#0c831f] hover:bg-[#0a6e1a] text-white text-xs font-bold cursor-pointer border-0 shadow-xs"
-              >
-                Generate Code
-              </button>
-            </div>
-          </form>
+      {/* Create Coupon Modal */}
+      <AdminModal
+        isOpen={isOfferModalOpen}
+        onOpenChange={setIsOfferModalOpen}
+        title="Create New Coupon"
+        size="md"
+        footer={
+          <>
+            <Button variant="tertiary" size="sm" onPress={() => setIsOfferModalOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" isDisabled={!code.trim() || !title.trim()} onPress={handleCreateOffer}>
+              Create Coupon
+            </Button>
+          </>
+        }
+      >
+        <AdminTextField
+          label="Coupon Code"
+          isRequired
+          placeholder="e.g. SEMESTER50"
+          value={code}
+          onChange={(v) => setCode(v.toUpperCase())}
+          inputClassName="font-mono font-bold uppercase"
+        />
+        <AdminTextField
+          label="Offer Title"
+          isRequired
+          placeholder="e.g. Flat 50% Off Exam Prints"
+          value={title}
+          onChange={setTitle}
+        />
+        <AdminTextField
+          label="Description"
+          placeholder="Short description shown at checkout"
+          value={description}
+          onChange={setDescription}
+        />
+        <RadioGroup
+          orientation="horizontal"
+          value={discountType}
+          onChange={(v: string) => setDiscountType(v as "PERCENTAGE" | "FLAT")}
+          className="flex flex-col gap-2"
+        >
+          <span className="text-xs font-semibold text-foreground">Discount Type</span>
+          <div className="flex flex-wrap gap-4">
+            <AdminRadioOption value="PERCENTAGE">% Percentage</AdminRadioOption>
+            <AdminRadioOption value="FLAT">₹ Flat Amount</AdminRadioOption>
+          </div>
+        </RadioGroup>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <AdminTextField
+            label={discountType === "PERCENTAGE" ? "Discount %" : "Flat Discount (₹)"}
+            type="number"
+            min="1"
+            max={discountType === "PERCENTAGE" ? "100" : "500"}
+            value={discountValue}
+            onChange={setDiscountValue}
+          />
+          <AdminTextField
+            label="Min Order (₹)"
+            type="number"
+            step="0.5"
+            min="0"
+            value={minOrderRupees}
+            onChange={setMinOrderRupees}
+          />
         </div>
-      )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {discountType === "PERCENTAGE" && (
+            <AdminTextField
+              label="Max Discount Cap (₹)"
+              type="number"
+              step="1"
+              min="1"
+              value={maxDiscountRupees}
+              onChange={setMaxDiscountRupees}
+            />
+          )}
+          <AdminTextField
+            label="Global Usage Limit"
+            type="number"
+            min="1"
+            value={usageLimit}
+            onChange={setUsageLimit}
+          />
+        </div>
+      </AdminModal>
+
+      {/* Create Referral Modal */}
+      <AdminModal
+        isOpen={isRefModalOpen}
+        onOpenChange={setIsRefModalOpen}
+        title="Generate Referral Code"
+        size="sm"
+        footer={
+          <>
+            <Button variant="tertiary" size="sm" onPress={() => setIsRefModalOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" isDisabled={!refCode.trim()} onPress={handleCreateReferral}>
+              Generate Code
+            </Button>
+          </>
+        }
+      >
+        <AdminTextField
+          label="Referral Code"
+          isRequired
+          placeholder="e.g. CAMPUS-AMBASSADOR"
+          value={refCode}
+          onChange={(v) => setRefCode(v.toUpperCase())}
+          inputClassName="font-mono font-bold uppercase"
+        />
+        <AdminTextField
+          label="Friend Discount (% Off First Print)"
+          type="number"
+          min="5"
+          max="50"
+          value={refDiscount}
+          onChange={setRefDiscount}
+        />
+      </AdminModal>
     </div>
   );
 }

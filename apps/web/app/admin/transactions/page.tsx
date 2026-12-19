@@ -1,20 +1,21 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import {
-  Receipt,
-  Search,
-  Coins,
-  Copy,
-  Check,
-  CreditCard,
-  CheckCircle2,
-  Calendar,
-  ExternalLink,
-} from "lucide-react";
-import { ref, onValue } from "@/lib/firebase";
-import { database } from "@/lib/firebase";
+import { Coins, Copy, Check, CreditCard, Receipt } from "lucide-react";
+import { ref, onValue, database } from "@/lib/firebase";
 import { formatRupees, PrintJob } from "@printmart/shared";
+import {
+  AdminDataTable,
+  AdminEmptyState,
+  AdminPageHeader,
+  AdminSearchField,
+  AdminStatCard,
+  Button,
+  Card,
+  Chip,
+  Surface,
+  Table,
+} from "@/components/admin/AdminUI";
 
 export default function AdminTransactionsPage() {
   const [jobs, setJobs] = useState<PrintJob[]>([]);
@@ -22,8 +23,7 @@ export default function AdminTransactionsPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    const jobsRef = ref(database, "printJobs");
-    const unsub = onValue(jobsRef, (snap) => {
+    const unsub = onValue(ref(database, "printJobs"), (snap) => {
       if (snap.exists()) {
         const all = Object.values(snap.val()) as PrintJob[];
         setJobs(
@@ -35,7 +35,6 @@ export default function AdminTransactionsPage() {
         setJobs([]);
       }
     });
-
     return () => unsub();
   }, []);
 
@@ -55,157 +54,158 @@ export default function AdminTransactionsPage() {
     );
   });
 
-  const totalSettled = jobs.reduce(
-    (sum, j) => sum + (j.pricing?.finalPayablePaise || 0),
-    0
-  );
+  const totalSettled = jobs.reduce((sum, j) => sum + (j.pricing?.finalPayablePaise || 0), 0);
 
   return (
-    <div className="flex flex-col gap-6 max-w-6xl font-sans">
-      {/* ── Page Header ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-neutral-200/80">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight">
-            Transactions & Settlements
-          </h1>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            Verified gateway payment records, order references, and automated Cashfree settlement logs.
-          </p>
-        </div>
+    <div className="flex flex-col gap-5 sm:gap-6">
+      <AdminPageHeader
+        title="Transactions & Settlements"
+        description="Verified gateway payment records, order references, and automated Cashfree settlement logs."
+        badge={
+          <Chip size="sm" variant="soft" color="success">
+            <Chip.Label className="font-bold tabular-nums">{jobs.length} Verified</Chip.Label>
+          </Chip>
+        }
+      />
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-neutral-700 bg-white border border-neutral-200/80 px-3 py-1.5 rounded-xl shadow-2xs">
-            {jobs.length} Verified Payments
-          </span>
-        </div>
-      </div>
-
-      {/* ── Summary Stats ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="bg-white border border-neutral-200/80 rounded-2xl p-4 shadow-2xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wider block">
-              Total Settled Volume
-            </span>
-            <span className="text-2xl font-black text-neutral-900">{formatRupees(totalSettled)}</span>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#0c831f] flex items-center justify-center">
-            <Coins className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white border border-neutral-200/80 rounded-2xl p-4 shadow-2xs flex items-center justify-between">
-          <div>
-            <span className="text-[11px] font-bold text-neutral-500 uppercase tracking-wider block">
-              Settlement Gateway
-            </span>
-            <div className="flex items-center gap-2 mt-0.5">
-              <span className="text-sm font-bold text-neutral-800">Cashfree PG v2</span>
-              <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
-                Active / Verified
-              </span>
-            </div>
-          </div>
-          <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
-            <CreditCard className="w-5 h-5" />
-          </div>
-        </div>
-      </div>
-
-      {/* ── Search Bar ── */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          type="text"
-          placeholder="Search by Order ID, Cashfree Payment ID, or User UID..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="w-full h-11 pl-10 pr-4 bg-white rounded-2xl border border-neutral-200/80 focus:border-[#0c831f] focus:ring-2 focus:ring-[#0c831f]/20 text-xs font-medium text-neutral-900 outline-none shadow-2xs transition-all"
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+        <AdminStatCard
+          label="Total Settled Volume"
+          value={formatRupees(totalSettled)}
+          tone="accent"
+          icon={<Coins className="w-5 h-5" />}
+        />
+        <AdminStatCard
+          label="Settlement Gateway"
+          value="Cashfree PG v2"
+          tone="default"
+          icon={<CreditCard className="w-5 h-5" />}
+          meta={
+            <Chip size="sm" variant="soft" color="success">
+              <Chip.Label className="text-[10px] font-bold">Active / Verified</Chip.Label>
+            </Chip>
+          }
         />
       </div>
 
-      {/* ── Transactions Table ── */}
-      <div className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden shadow-2xs">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-neutral-50/70 border-b border-neutral-100 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
-                <th className="py-3 px-4">Order ID & Date</th>
-                <th className="py-3 px-4">Payment Reference</th>
-                <th className="py-3 px-4">Customer UID</th>
-                <th className="py-3 px-4">Job ID</th>
-                <th className="py-3 px-4">Settled Amount</th>
-                <th className="py-3 px-4 text-right">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-neutral-400 text-xs">
-                    No payment records match your search.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((j) => {
+      <AdminSearchField
+        value={searchQuery}
+        onChange={setSearchQuery}
+        placeholder="Search by Order ID, Cashfree Payment ID, or User UID..."
+      />
+
+      <Card variant="default" className="shadow-xs">
+        <Card.Content className="p-0">
+          {filtered.length === 0 ? (
+            <AdminEmptyState
+              icon={<Receipt className="w-6 h-6" />}
+              title="No payment records found"
+              description="Verified Cashfree transactions matching your query will appear here."
+            />
+          ) : (
+            <>
+              <div className="hidden md:block">
+                <AdminDataTable
+                  ariaLabel="Verified transactions"
+                  columns={[
+                    { key: "order", label: "Order ID & Date" },
+                    { key: "ref", label: "Payment Reference" },
+                    { key: "uid", label: "Customer UID" },
+                    { key: "job", label: "Job ID" },
+                    { key: "amount", label: "Amount" },
+                    { key: "status", label: "Status", className: "text-right" },
+                  ]}
+                >
+                  {filtered.map((j) => {
+                    const payId = j.payment?.cfPaymentId || "DEMO_SANDBOX";
+                    return (
+                      <Table.Row key={j.orderId} id={j.orderId}>
+                        <Table.Cell>
+                          <div className="flex flex-col">
+                            <span className="font-mono font-bold text-xs text-foreground">{j.orderId}</span>
+                            <span className="text-[11px] text-muted">
+                              {j.createdAt ? new Date(j.createdAt).toLocaleString() : "—"}
+                            </span>
+                          </div>
+                        </Table.Cell>
+                        <Table.Cell>
+                          <div className="flex items-center gap-1.5">
+                            <Chip size="sm" variant="soft" color="default">
+                              <Chip.Label className="font-mono text-[11px]">{payId}</Chip.Label>
+                            </Chip>
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="ghost"
+                              aria-label="Copy payment reference"
+                              onPress={() => handleCopy(payId)}
+                            >
+                              {copiedId === payId ? (
+                                <Check className="w-3.5 h-3.5 text-success" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5 text-muted" />
+                              )}
+                            </Button>
+                          </div>
+                        </Table.Cell>
+                        <Table.Cell className="font-mono text-[11px] text-muted max-w-[160px] truncate">
+                          {j.userId}
+                        </Table.Cell>
+                        <Table.Cell className="font-mono text-xs text-foreground">
+                          {j.jobId}
+                        </Table.Cell>
+                        <Table.Cell className="font-extrabold text-xs sm:text-sm tabular-nums">
+                          {formatRupees(j.pricing?.finalPayablePaise || 0)}
+                        </Table.Cell>
+                        <Table.Cell className="text-right">
+                          <Chip size="sm" variant="soft" color="success">
+                            <Chip.Label className="text-[10px] font-bold">Verified Paid</Chip.Label>
+                          </Chip>
+                        </Table.Cell>
+                      </Table.Row>
+                    );
+                  })}
+                </AdminDataTable>
+              </div>
+
+              <div className="md:hidden flex flex-col gap-2.5 p-3">
+                {filtered.map((j) => {
                   const payId = j.payment?.cfPaymentId || "DEMO_SANDBOX";
                   return (
-                    <tr key={j.orderId} className="hover:bg-neutral-50/50 transition-colors">
-                      <td className="py-3 px-4">
-                        <div className="flex flex-col">
-                          <span className="font-mono font-bold text-xs text-neutral-900">
-                            {j.orderId}
-                          </span>
-                          <span className="text-[11px] text-neutral-400">
+                    <Surface key={j.orderId} variant="secondary" className="rounded-xl p-3.5 flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-mono font-bold text-xs text-foreground truncate">{j.orderId}</p>
+                          <p className="text-[11px] text-muted">
                             {j.createdAt ? new Date(j.createdAt).toLocaleString() : "—"}
-                          </span>
+                          </p>
                         </div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs text-neutral-700 bg-neutral-100 px-2 py-0.5 rounded">
-                            {payId}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(payId)}
-                            className="p-1 rounded text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 transition-colors cursor-pointer border-0"
-                            title="Copy Payment ID"
-                          >
-                            {copiedId === payId ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4 font-mono text-[11px] text-neutral-500 truncate max-w-xs">
-                        {j.userId}
-                      </td>
-
-                      <td className="py-3 px-4 font-mono text-xs text-neutral-700">
-                        {j.jobId}
-                      </td>
-
-                      <td className="py-3 px-4 font-bold text-xs sm:text-sm text-neutral-900">
-                        {formatRupees(j.pricing?.finalPayablePaise || 0)}
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                          Verified Paid
+                        <span className="text-sm font-extrabold text-foreground tabular-nums shrink-0">
+                          {formatRupees(j.pricing?.finalPayablePaise || 0)}
                         </span>
-                      </td>
-                    </tr>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <Chip size="sm" variant="soft" color="default">
+                            <Chip.Label className="font-mono text-[10px] truncate max-w-[140px]">{payId}</Chip.Label>
+                          </Chip>
+                          <Button isIconOnly size="sm" variant="ghost" aria-label="Copy ID" onPress={() => handleCopy(payId)}>
+                            {copiedId === payId ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5 text-muted" />}
+                          </Button>
+                        </div>
+                        <Chip size="sm" variant="soft" color="success">
+                          <Chip.Label className="text-[10px] font-bold">Paid</Chip.Label>
+                        </Chip>
+                      </div>
+                      <p className="text-[10px] font-mono text-muted truncate">Job: {j.jobId} • UID: {j.userId}</p>
+                    </Surface>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                })}
+              </div>
+            </>
+          )}
+        </Card.Content>
+      </Card>
     </div>
   );
 }

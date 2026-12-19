@@ -1,34 +1,32 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import {
-  FileSpreadsheet,
-  Search,
-  Eye,
-  RefreshCw,
-  XCircle,
-  CheckCircle2,
-  Clock,
-  Printer,
-  FileText,
-  AlertCircle,
-  Copy,
-  Check,
-} from "lucide-react";
-import { ref, onValue, update } from "@/lib/firebase";
-import { database } from "@/lib/firebase";
+import { Eye, RefreshCw, FileSpreadsheet } from "lucide-react";
+import { ref, onValue, update, database } from "@/lib/firebase";
 import { formatRupees, PrintJob } from "@printmart/shared";
+import {
+  AdminDataTable,
+  AdminEmptyState,
+  AdminModal,
+  AdminPageHeader,
+  AdminSearchField,
+  Button,
+  Card,
+  Chip,
+  Separator,
+  Surface,
+  Table,
+  Tabs,
+} from "@/components/admin/AdminUI";
 
 export default function AdminJobsPage() {
   const [jobs, setJobs] = useState<PrintJob[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [selectedJob, setSelectedJob] = useState<PrintJob | null>(null);
-  const [copiedText, setCopiedText] = useState<string | null>(null);
 
   useEffect(() => {
-    const jobsRef = ref(database, "printJobs");
-    const unsub = onValue(jobsRef, (snap) => {
+    const unsub = onValue(ref(database, "printJobs"), (snap) => {
       if (snap.exists()) {
         const all = Object.values(snap.val()) as PrintJob[];
         setJobs(all.sort((a, b) => b.createdAt - a.createdAt));
@@ -36,28 +34,22 @@ export default function AdminJobsPage() {
         setJobs([]);
       }
     });
-
     return () => unsub();
   }, []);
 
-  const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedText(text);
-    setTimeout(() => setCopiedText(null), 2000);
-  };
-
   const filteredJobs = jobs.filter((j) => {
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      (j.jobId || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (j.documentName || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (j.machineId || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (j.orderId || "").toLowerCase().includes(searchQuery.toLowerCase());
-
+      (j.jobId || "").toLowerCase().includes(q) ||
+      (j.documentName || "").toLowerCase().includes(q) ||
+      (j.machineId || "").toLowerCase().includes(q) ||
+      (j.orderId || "").toLowerCase().includes(q);
     if (!matchesSearch) return false;
     if (statusFilter === "ALL") return true;
     if (statusFilter === "COMPLETED") return j.printing?.status === "COMPLETED";
     if (statusFilter === "PRINTING") return j.printing?.status === "PRINTING";
-    if (statusFilter === "FAILED") return j.preparation?.status === "PRELOAD_FAILED" || j.printing?.status === "FAILED";
+    if (statusFilter === "FAILED")
+      return j.preparation?.status === "PRELOAD_FAILED" || j.printing?.status === "FAILED";
     return true;
   });
 
@@ -69,247 +61,267 @@ export default function AdminJobsPage() {
     });
   };
 
+  const preloadColor = (s?: string) =>
+    s === "READY" ? "success" : s === "PRELOAD_FAILED" ? "danger" : "warning";
+
+  const printColor = (s?: string) =>
+    s === "COMPLETED" ? "success" : s === "PRINTING" ? "accent" : s === "FAILED" ? "danger" : "default";
+
   return (
-    <div className="flex flex-col gap-6 max-w-6xl font-sans">
-      {/* ── Page Header ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-neutral-200/80">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-neutral-900 tracking-tight">
-            Print Jobs Fleet Tracker
-          </h1>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            Monitor background document preloads, hardware spooler status, and OTP verification records.
-          </p>
-        </div>
+    <div className="flex flex-col gap-5 sm:gap-6">
+      <AdminPageHeader
+        title="Print Jobs Fleet Tracker"
+        description="Monitor background document preloads, hardware spooler status, and OTP verification records."
+        badge={
+          <Chip size="sm" variant="soft" color="default">
+            <Chip.Label className="font-bold tabular-nums">{jobs.length} Total</Chip.Label>
+          </Chip>
+        }
+      />
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-neutral-700 bg-white border border-neutral-200/80 px-3 py-1.5 rounded-xl shadow-2xs">
-            {jobs.length} Total Jobs
-          </span>
-        </div>
+      {/* Search & Filter Tabs */}
+      <div className="flex flex-col md:flex-row gap-3 md:items-center justify-between">
+        <AdminSearchField
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search Job ID, Order ID, document, or machine..."
+          className="md:max-w-md"
+        />
+
+        <Tabs
+          selectedKey={statusFilter}
+          onSelectionChange={(k: any) => setStatusFilter(String(k))}
+          className="w-full md:w-auto"
+        >
+          <Tabs.ListContainer>
+            <Tabs.List aria-label="Filter print jobs">
+              <Tabs.Tab id="ALL">
+                All Jobs
+                <Tabs.Indicator />
+              </Tabs.Tab>
+              <Tabs.Tab id="COMPLETED">
+                Completed
+                <Tabs.Indicator />
+              </Tabs.Tab>
+              <Tabs.Tab id="PRINTING">
+                Printing
+                <Tabs.Indicator />
+              </Tabs.Tab>
+              <Tabs.Tab id="FAILED">
+                Failed
+                <Tabs.Indicator />
+              </Tabs.Tab>
+            </Tabs.List>
+          </Tabs.ListContainer>
+        </Tabs>
       </div>
 
-      {/* ── Filter Bar & Search ── */}
-      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search by Job ID, Order ID, document name, or machine..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full h-10 pl-10 pr-4 bg-white rounded-xl border border-neutral-200/80 focus:border-[#0c831f] focus:ring-2 focus:ring-[#0c831f]/20 text-xs font-medium text-neutral-900 outline-none shadow-2xs transition-all"
-          />
-        </div>
-
-        {/* Status Filter Pills */}
-        <div className="flex gap-1 p-1 bg-neutral-200/70 rounded-xl shrink-0 self-start sm:self-auto">
-          {["ALL", "COMPLETED", "PRINTING", "FAILED"].map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setStatusFilter(tab)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border-0 ${
-                statusFilter === tab
-                  ? "bg-white text-neutral-900 shadow-xs"
-                  : "text-neutral-600 hover:text-neutral-900"
-              }`}
-            >
-              {tab === "ALL" ? "All Jobs" : tab.charAt(0) + tab.slice(1).toLowerCase()}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* ── Jobs Table ── */}
-      <div className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden shadow-2xs">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-neutral-50/70 border-b border-neutral-100 text-[11px] font-bold text-neutral-500 uppercase tracking-wider">
-                <th className="py-3 px-4">Job ID & Time</th>
-                <th className="py-3 px-4">Document</th>
-                <th className="py-3 px-4">Machine ID</th>
-                <th className="py-3 px-4">Pages & Copies</th>
-                <th className="py-3 px-4">Amount</th>
-                <th className="py-3 px-4">Preload Status</th>
-                <th className="py-3 px-4">Print Status</th>
-                <th className="py-3 px-4 text-right">Audit</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-100">
-              {filteredJobs.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-8 text-center text-neutral-400 text-xs">
-                    No print jobs match the selected filter.
-                  </td>
-                </tr>
-              ) : (
-                filteredJobs.map((job) => (
-                  <tr key={job.jobId} className="hover:bg-neutral-50/50 transition-colors">
-                    <td className="py-3 px-4">
-                      <div className="flex flex-col">
-                        <span className="font-mono font-bold text-xs text-neutral-900">{job.jobId}</span>
-                        <span className="text-[11px] text-neutral-400">
-                          {job.createdAt ? new Date(job.createdAt).toLocaleTimeString() : "—"}
-                        </span>
-                      </div>
-                    </td>
-
-                    <td className="py-3 px-4">
-                      <div className="flex flex-col">
-                        <span className="font-bold text-neutral-900 truncate max-w-xs block">
-                          {job.documentName}
-                        </span>
-                        <span className="text-[11px] text-neutral-400">
-                          Order: <code className="font-mono">{job.orderId}</code>
-                        </span>
-                      </div>
-                    </td>
-
-                    <td className="py-3 px-4 font-mono font-semibold text-neutral-700">
-                      {job.machineId}
-                    </td>
-
-                    <td className="py-3 px-4 text-neutral-700 font-semibold">
-                      {job.configuration?.totalPagesToPrint || 1}p × {job.configuration?.copies || 1}c
-                    </td>
-
-                    <td className="py-3 px-4 font-bold text-neutral-900">
-                      {formatRupees(job.pricing?.finalPayablePaise || 0)}
-                    </td>
-
-                    <td className="py-3 px-4">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          job.preparation?.status === "READY"
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : job.preparation?.status === "PRELOAD_FAILED"
-                            ? "bg-rose-50 text-rose-700 border border-rose-200"
-                            : "bg-amber-50 text-amber-700 border border-amber-200"
-                        }`}
-                      >
-                        {job.preparation?.status || "CREATED"}
-                      </span>
-                    </td>
-
-                    <td className="py-3 px-4">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          job.printing?.status === "COMPLETED"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : job.printing?.status === "PRINTING"
-                            ? "bg-blue-100 text-blue-800"
-                            : "bg-neutral-100 text-neutral-700"
-                        }`}
-                      >
-                        {job.printing?.status || "QUEUED"}
-                      </span>
-                    </td>
-
-                    <td className="py-3 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedJob(job)}
-                          className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-lg transition-colors cursor-pointer border-0"
-                          title="View Details"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        {job.preparation?.status === "PRELOAD_FAILED" && (
-                          <button
-                            type="button"
-                            onClick={() => retryPreload(job.jobId)}
-                            className="p-1.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer border-0"
-                            title="Retry Preload"
+      {/* Data View */}
+      <Card variant="default" className="shadow-xs">
+        <Card.Content className="p-0">
+          {filteredJobs.length === 0 ? (
+            <AdminEmptyState
+              icon={<FileSpreadsheet className="w-6 h-6" />}
+              title="No matching print jobs"
+              description="Try changing your search query or status filter."
+            />
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden md:block">
+                <AdminDataTable
+                  ariaLabel="Print jobs list"
+                  columns={[
+                    { key: "job", label: "Job ID & Time" },
+                    { key: "doc", label: "Document & Order" },
+                    { key: "machine", label: "Machine" },
+                    { key: "qty", label: "Qty" },
+                    { key: "amount", label: "Amount" },
+                    { key: "preload", label: "Preload Status" },
+                    { key: "print", label: "Print Status" },
+                    { key: "audit", label: "Audit", className: "text-right" },
+                  ]}
+                >
+                  {filteredJobs.map((job) => (
+                    <Table.Row key={job.jobId} id={job.jobId}>
+                      <Table.Cell>
+                        <div className="flex flex-col">
+                          <span className="font-mono font-bold text-xs text-foreground">{job.jobId}</span>
+                          <span className="text-[11px] text-muted">
+                            {job.createdAt ? new Date(job.createdAt).toLocaleTimeString() : "—"}
+                          </span>
+                        </div>
+                      </Table.Cell>
+                      <Table.Cell>
+                        <div className="flex flex-col max-w-[240px]">
+                          <span className="font-semibold text-xs text-foreground truncate">{job.documentName}</span>
+                          <span className="text-[11px] text-muted font-mono truncate">{job.orderId}</span>
+                        </div>
+                      </Table.Cell>
+                      <Table.Cell className="font-mono text-xs text-muted">{job.machineId}</Table.Cell>
+                      <Table.Cell className="text-xs font-semibold tabular-nums">
+                        {job.configuration?.totalPagesToPrint || 1}p × {job.configuration?.copies || 1}c
+                      </Table.Cell>
+                      <Table.Cell className="text-xs font-bold tabular-nums">
+                        {formatRupees(job.pricing?.finalPayablePaise || 0)}
+                      </Table.Cell>
+                      <Table.Cell>
+                        <Chip size="sm" variant="soft" color={preloadColor(job.preparation?.status)}>
+                          <Chip.Label className="text-[10px] font-bold">
+                            {job.preparation?.status || "CREATED"}
+                          </Chip.Label>
+                        </Chip>
+                      </Table.Cell>
+                      <Table.Cell>
+                        <Chip size="sm" variant="soft" color={printColor(job.printing?.status)}>
+                          <Chip.Label className="text-[10px] font-bold">
+                            {job.printing?.status || "QUEUED"}
+                          </Chip.Label>
+                        </Chip>
+                      </Table.Cell>
+                      <Table.Cell>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            isIconOnly
+                            size="sm"
+                            variant="ghost"
+                            aria-label="Inspect job"
+                            onPress={() => setSelectedJob(job)}
                           >
-                            <RefreshCw className="w-4 h-4" />
-                          </button>
-                        )}
+                            <Eye className="w-4 h-4" />
+                          </Button>
+                          {job.preparation?.status === "PRELOAD_FAILED" && (
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="secondary"
+                              aria-label="Retry preload"
+                              onPress={() => retryPreload(job.jobId)}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5 text-warning" />
+                            </Button>
+                          )}
+                        </div>
+                      </Table.Cell>
+                    </Table.Row>
+                  ))}
+                </AdminDataTable>
+              </div>
+
+              {/* Mobile Stacked Cards */}
+              <div className="md:hidden flex flex-col gap-2.5 p-3">
+                {filteredJobs.map((job) => (
+                  <Surface key={job.jobId} variant="secondary" className="rounded-xl p-3.5 flex flex-col gap-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-foreground truncate">{job.documentName}</p>
+                        <p className="text-[11px] font-mono text-muted">{job.jobId}</p>
                       </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                      <span className="text-sm font-extrabold text-foreground tabular-nums shrink-0">
+                        {formatRupees(job.pricing?.finalPayablePaise || 0)}
+                      </span>
+                    </div>
 
-      {/* ── Job Details Modal ── */}
-      {selectedJob && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border-0 space-y-4 animate-in zoom-in-95">
-            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-              <div>
-                <h3 className="font-bold text-base text-neutral-900">Print Job Audit Record</h3>
-                <span className="font-mono text-xs text-neutral-400">{selectedJob.jobId}</span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                      <span className="font-mono">{job.machineId}</span>
+                      <span>{job.configuration?.totalPagesToPrint || 1}p × {job.configuration?.copies || 1}c</span>
+                      <span>{job.createdAt ? new Date(job.createdAt).toLocaleTimeString() : "—"}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Chip size="sm" variant="soft" color={preloadColor(job.preparation?.status)}>
+                          <Chip.Label className="text-[10px] font-bold">
+                            {job.preparation?.status || "CREATED"}
+                          </Chip.Label>
+                        </Chip>
+                        <Chip size="sm" variant="soft" color={printColor(job.printing?.status)}>
+                          <Chip.Label className="text-[10px] font-bold">
+                            {job.printing?.status || "QUEUED"}
+                          </Chip.Label>
+                        </Chip>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {job.preparation?.status === "PRELOAD_FAILED" && (
+                          <Button size="sm" variant="secondary" onPress={() => retryPreload(job.jobId)} className="gap-1">
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Retry</span>
+                          </Button>
+                        )}
+                        <Button size="sm" variant="tertiary" onPress={() => setSelectedJob(job)}>
+                          Audit
+                        </Button>
+                      </div>
+                    </div>
+                  </Surface>
+                ))}
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedJob(null)}
-                className="text-neutral-400 hover:text-neutral-600 font-bold text-sm cursor-pointer border-0"
-              >
-                ✕
-              </button>
-            </div>
+            </>
+          )}
+        </Card.Content>
+      </Card>
 
-            <div className="space-y-3 text-xs">
-              <div className="bg-neutral-50 p-4 rounded-xl border border-neutral-200/80 space-y-2">
-                <div className="flex justify-between items-center">
-                  <span className="text-neutral-500">Document Name:</span>
-                  <span className="font-bold text-neutral-900">{selectedJob.documentName}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-neutral-500">Order ID:</span>
-                  <span className="font-mono font-bold text-neutral-800">{selectedJob.orderId}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-neutral-500">Target Vending Kiosk:</span>
-                  <span className="font-mono font-bold text-neutral-800">{selectedJob.machineId}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-neutral-500">OTP Consumed:</span>
-                  <span
-                    className={`font-bold ${
-                      selectedJob.otpConsumed ? "text-emerald-700" : "text-amber-700"
-                    }`}
-                  >
-                    {selectedJob.otpConsumed ? "YES (Dispensed)" : "NO (Awaiting Dispense)"}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-neutral-500">Cashfree Payment Status:</span>
-                  <span className="font-bold text-emerald-700">{selectedJob.payment?.status || "PAID"}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-neutral-500">Total Payable:</span>
-                  <span className="font-bold text-neutral-900">
-                    {formatRupees(selectedJob.pricing?.finalPayablePaise || 0)}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-neutral-500">Spooler Hardware Job ID:</span>
-                  <span className="font-mono text-neutral-700">
-                    {selectedJob.printing?.spoolerJobId || "Not Spooled Yet"}
-                  </span>
-                </div>
-              </div>
+      {/* Audit Modal */}
+      <AdminModal
+        isOpen={Boolean(selectedJob)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedJob(null);
+        }}
+        title="Print Job Audit Record"
+        subtitle={selectedJob ? <span className="font-mono">{selectedJob.jobId}</span> : undefined}
+        size="md"
+        footer={
+          <Button variant="primary" size="sm" onPress={() => setSelectedJob(null)}>
+            Close Audit View
+          </Button>
+        }
+      >
+        {selectedJob && (
+          <Surface variant="secondary" className="rounded-xl p-4 flex flex-col gap-3 text-xs">
+            <div className="flex justify-between gap-3">
+              <span className="text-muted">Document Name</span>
+              <span className="font-bold text-foreground text-right truncate">{selectedJob.documentName}</span>
             </div>
-
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => setSelectedJob(null)}
-                className="px-5 py-2.5 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-bold cursor-pointer border-0"
-              >
-                Close Audit View
-              </button>
+            <Separator />
+            <div className="flex justify-between gap-3">
+              <span className="text-muted">Order ID</span>
+              <span className="font-mono font-bold text-foreground">{selectedJob.orderId}</span>
             </div>
-          </div>
-        </div>
-      )}
+            <div className="flex justify-between gap-3">
+              <span className="text-muted">Target Kiosk</span>
+              <span className="font-mono font-bold text-foreground">{selectedJob.machineId}</span>
+            </div>
+            <div className="flex justify-between gap-3 items-center">
+              <span className="text-muted">OTP Consumed</span>
+              <Chip size="sm" variant="soft" color={selectedJob.otpConsumed ? "success" : "warning"}>
+                <Chip.Label className="text-[10px] font-bold">
+                  {selectedJob.otpConsumed ? "YES (Dispensed)" : "NO (Awaiting)"}
+                </Chip.Label>
+              </Chip>
+            </div>
+            <div className="flex justify-between gap-3 items-center">
+              <span className="text-muted">Payment Status</span>
+              <Chip size="sm" variant="soft" color="success">
+                <Chip.Label className="text-[10px] font-bold">
+                  {selectedJob.payment?.status || "PAID"}
+                </Chip.Label>
+              </Chip>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-muted">Total Payable</span>
+              <span className="font-extrabold text-foreground tabular-nums">
+                {formatRupees(selectedJob.pricing?.finalPayablePaise || 0)}
+              </span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-muted">Spooler Job ID</span>
+              <span className="font-mono text-foreground">
+                {selectedJob.printing?.spoolerJobId || "Not Spooled Yet"}
+              </span>
+            </div>
+          </Surface>
+        )}
+      </AdminModal>
     </div>
   );
 }

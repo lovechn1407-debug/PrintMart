@@ -978,6 +978,21 @@ if ($Mode -eq "print-file") {
     $printDoc.PrinterSettings.PrintFileName = $savedOutputPath
   }
 
+  $allPrintersForPrint = @(Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue)
+  $usbQueueCountForPrint = @($allPrintersForPrint | Where-Object { ([string]$_.PortName -match '^USB\d+') -and -not (Test-IsVirtualPrinter $_) }).Count
+  $isUsbPhysical = (-not $isVirtualTarget) -and ([string]$target.PortName -match '^USB\d+')
+  $baselinePageCount = -1
+  if ($isUsbPhysical) {
+    $preJobs = @(Get-SafeSpoolerJobs -TargetPrinterName $target.Name)
+    if ($preJobs.Count -eq 0) {
+      $preProbes = @(Get-UsbProbesSafe -QueryPjl $true)
+      $preMatch = Find-MatchingUsbProbe -Printer $target -UsbProbes $preProbes -TotalUsbQueues $usbQueueCountForPrint
+      if ($preMatch -and $preMatch.LifetimePageCount -ge 0) {
+        $baselinePageCount = [int64]$preMatch.LifetimePageCount
+      }
+    }
+  }
+
   $script:pageCursor = 0
   $script:currentBmp = $null
 
@@ -1078,7 +1093,7 @@ if ($Mode -eq "print-file") {
     $script:currentBmp = $null
 
     $script:pageCursor++
-    $spoolPct = 10 + [int](($script:pageCursor / [Math]::Max(1, $totalToSpool)) * 25)
+    $spoolPct = 10 + [int](($script:pageCursor / [Math]::Max(1, $totalToSpool)) * 15)
     [Console]::Out.WriteLine("SPOOL_PROGRESS:" + (ConvertTo-Json -InputObject ([ordered]@{
       phase = "SPOOLING"
       printedPages = 0
@@ -1102,12 +1117,21 @@ if ($Mode -eq "print-file") {
   $capturedJobId = $null
 
   if (-not $isVirtualTarget) {
-    # Monitor real Windows Print Spooler queue & physical printer status until dispensing completes
-    $expectedMinSeconds = 4.0 + ($totalPhysicalPages * 2.2)
-    $maxWaitSeconds = [Math]::Max(120.0, $totalPhysicalPages * 20.0)
-    $lastPct = 35
+    $hasHwCounter = ($isUsbPhysical -and $baselinePageCount -ge 0)
+    $minExpectedEngineCount = if ($isDuplexBool -and $totalPhysicalPages -gt 1) {
+      [int][Math]::Ceiling($totalPhysicalPages / 2.0)
+    } else {
+      $totalPhysicalPages
+    }
+    $fallbackMinSeconds = 8.0 + ($totalPhysicalPages * 3.5)
+    $maxWaitSeconds = [Math]::Max(120.0, 35.0 + ($totalPhysicalPages * 20.0))
+
+    $lastPct = 26
     $seenInQueue = $false
+    $sawPrinterBusy = $false
+    $sawCounterMove = $false
     $readyIdleStreak = 0
+    $deltaPages = 0
 
     while ($true) {
       Start-Sleep -Milliseconds 450
@@ -1117,6 +1141,7 @@ if ($Mode -eq "print-file") {
       $matchedJob = $jobsNow | Where-Object { $_.documentName -eq $docName } | Select-Object -First 1
       if ($matchedJob) {
         $seenInQueue = $true
+        $sawPrinterBusy = $true
         $capturedJobId = $matchedJob.id
         $readyIdleStreak = 0
 
@@ -1127,6 +1152,7 @@ if ($Mode -eq "print-file") {
       }
 
       $livePrinter = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $target.Name } | Select-Object -First 1
+      $printerBusy = $false
       if ($livePrinter) {
         $liveState = Resolve-PrinterState -Printer $livePrinter -SpoolerRunning $true
         if ($liveState.connection -ne "ONLINE" -or $liveState.printerState -in @("OUT_OF_PAPER", "PAPER_JAM", "ERROR")) {
@@ -1134,27 +1160,100 @@ if ($Mode -eq "print-file") {
           exit 1
         }
         $printerBusy = ($liveState.printerState -eq "PRINTING")
-      } else {
-        $printerBusy = $false
+        if ($printerBusy) { $sawPrinterBusy = $true }
       }
 
-      $realPrinted = if ($matchedJob -and $matchedJob.pagesPrinted -gt 0) {
-        [Math]::Min($totalPhysicalPages, [int]$matchedJob.pagesPrinted)
-      } else {
-        0
+      $hwDisplay = $null
+      $engineIdle = (-not $matchedJob) -and ($jobsNow.Count -eq 0) -and (-not $printerBusy)
+
+      if ($isUsbPhysical) {
+        # Only query raw PJL over USB when OS spooler queue finished handing print bytes to the printer
+        $queryPjlNow = ($jobsNow.Count -eq 0)
+        $usbProbes = @(Get-UsbProbesSafe -QueryPjl $queryPjlNow)
+        $usbMatch = Find-MatchingUsbProbe -Printer $target -UsbProbes $usbProbes -TotalUsbQueues $usbQueueCountForPrint
+
+        if ($null -eq $usbMatch) {
+          [Console]::Out.WriteLine("SPOOL_ERROR:Printer '$($target.Name)' disconnected from USB during print.")
+          exit 1
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($usbMatch.PjlDisplay)) {
+          $hwDisplay = [string]$usbMatch.PjlDisplay
+        }
+
+        if ($hwDisplay -and ($hwDisplay -match '(?i)(jam|paper jam)')) {
+          [Console]::Out.WriteLine("SPOOL_ERROR:Paper jam detected on printer ($hwDisplay).")
+          exit 1
+        }
+        if ($usbMatch.PaperEmpty -or ($hwDisplay -and ($hwDisplay -match '(?i)(no paper|out of paper|load paper|paper empty)'))) {
+          [Console]::Out.WriteLine("SPOOL_ERROR:Paper tray is empty (No Paper). Please load paper.")
+          exit 1
+        }
+        if ($hwDisplay -and ($hwDisplay -match '(?i)(cover open|fuser|service|drum error|replace toner|toner empty|error)')) {
+          [Console]::Out.WriteLine("SPOOL_ERROR:Printer hardware error ($hwDisplay).")
+          exit 1
+        }
+
+        if ($queryPjlNow) {
+          if ($usbMatch.LifetimePageCount -ge $baselinePageCount -and $baselinePageCount -ge 0) {
+            $deltaPages = [int]($usbMatch.LifetimePageCount - $baselinePageCount)
+            if ($deltaPages -gt 0) {
+              $sawCounterMove = $true
+            }
+          }
+
+          $isDispIdle = $hwDisplay -and ($hwDisplay -match '^(?i)(Ready|Sleep|Deep Sleep|Standby)$')
+          $isDispBusy = $hwDisplay -and (-not $isDispIdle)
+          if ($isDispBusy) {
+            $sawPrinterBusy = $true
+          }
+          $engineIdle = (-not $matchedJob) -and ($jobsNow.Count -eq 0) -and (-not $printerBusy) -and ($isDispIdle -or [string]::IsNullOrWhiteSpace($hwDisplay))
+        } else {
+          $engineIdle = $false
+        }
       }
 
-      if ($realPrinted -gt 0) {
-        $calcPct = 35 + [int](($realPrinted / [Math]::Max(1, $totalPhysicalPages)) * 62)
+      if ($hasHwCounter) {
+        $realPrinted = [Math]::Min($totalPhysicalPages, $deltaPages)
+        if ($isDuplexBool -and $deltaPages -ge $minExpectedEngineCount -and $engineIdle) {
+          $realPrinted = $totalPhysicalPages
+        }
+
+        if ($realPrinted -gt 0) {
+          $calcPct = 46 + [int](($realPrinted / [Math]::Max(1, $totalPhysicalPages)) * 51)
+        } else {
+          # Wait honestly while warming up / printing sheet 1 (never jump past 44% before sheet 1 exits)
+          $warmupRatio = if ($jobsNow.Count -gt 0) { 0.2 } else { [Math]::Min(1.0, $elapsed / 16.0) }
+          $calcPct = 26 + [int]($warmupRatio * 18)
+        }
       } else {
-        $timeRatio = [Math]::Min(1.0, $elapsed / [Math]::Max(1.0, $expectedMinSeconds))
-        $calcPct = 35 + [int]($timeRatio * 62)
-        $realPrinted = [Math]::Min($totalPhysicalPages, [Math]::Max(1, [int][Math]::Ceiling($timeRatio * $totalPhysicalPages)))
+        $realPrinted = if ($matchedJob -and $matchedJob.pagesPrinted -gt 0) {
+          [Math]::Min($totalPhysicalPages, [int]$matchedJob.pagesPrinted)
+        } else {
+          0
+        }
+        if ($realPrinted -gt 0) {
+          $calcPct = 35 + [int](($realPrinted / [Math]::Max(1, $totalPhysicalPages)) * 62)
+        } else {
+          $timeRatio = [Math]::Min(1.0, $elapsed / [Math]::Max(1.0, $fallbackMinSeconds))
+          $calcPct = 28 + [int]($timeRatio * 65)
+          $realPrinted = [Math]::Min($totalPhysicalPages, [int][Math]::Floor($timeRatio * $totalPhysicalPages))
+        }
       }
 
       if ($calcPct -gt $lastPct) { $lastPct = [Math]::Min(97, $calcPct) }
 
-      $jobStatusLabel = if ($matchedJob -and $matchedJob.jobStatus) { $matchedJob.jobStatus } elseif ($printerBusy) { "Printing" } else { "Dispensing" }
+      $jobStatusLabel = if ($hwDisplay -and $hwDisplay -notmatch '^(?i)(Ready|Sleep|Deep Sleep)$') {
+        $hwDisplay
+      } elseif ($jobsNow.Count -gt 0 -or ($matchedJob -and $matchedJob.jobStatus)) {
+        if ($matchedJob.jobStatus) { $matchedJob.jobStatus } else { "Spooling to Printer" }
+      } elseif ($printerBusy) {
+        "Printing"
+      } elseif ($deltaPages -gt 0) {
+        "Printing ($deltaPages/$totalPhysicalPages)"
+      } else {
+        "Warming Up"
+      }
 
       [Console]::Out.WriteLine("SPOOL_PROGRESS:" + (ConvertTo-Json -InputObject ([ordered]@{
         phase = "PRINTING"
@@ -1166,16 +1265,28 @@ if ($Mode -eq "print-file") {
         printerName = [string]$target.Name
       }) -Compress))
 
-      # Exit only when job has left OS spooler queue, printer isn't busy, AND physical dispense time reached
-      $queueDone = (-not $matchedJob) -and (-not $printerBusy)
-      if ($queueDone) {
+      if ($engineIdle) {
         $readyIdleStreak++
       } else {
         $readyIdleStreak = 0
       }
 
-      if ($queueDone -and $readyIdleStreak -ge 2 -and $elapsed -ge $expectedMinSeconds) {
-        break
+      if ($hasHwCounter) {
+        $allSheetsDone = ($deltaPages -ge $minExpectedEngineCount)
+        $safetySeconds = [Math]::Max(45.0, 22.0 + ($totalPhysicalPages * 12.0))
+        if ($allSheetsDone -and $engineIdle -and $readyIdleStreak -ge 2) {
+          break
+        }
+        if ($sawCounterMove -and $sawPrinterBusy -and $engineIdle -and $readyIdleStreak -ge 4 -and $elapsed -ge 4.0) {
+          break
+        }
+        if ($elapsed -ge $safetySeconds -and $engineIdle -and $readyIdleStreak -ge 4) {
+          break
+        }
+      } else {
+        if ($engineIdle -and $readyIdleStreak -ge 2 -and $elapsed -ge $fallbackMinSeconds) {
+          break
+        }
       }
 
       if ($elapsed -ge $maxWaitSeconds) {

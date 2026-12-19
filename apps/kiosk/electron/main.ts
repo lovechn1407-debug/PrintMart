@@ -148,6 +148,7 @@ async function reportJobStatus(jobId: string, payload: Record<string, any>) {
 let lastStateSignature = "";
 let lastHeartbeatSentAt = 0;
 let isPollingTelemetry = false;
+let isPrintingActive = false;
 let bgPollTimer: NodeJS.Timeout | null = null;
 
 function getPrinterBlockerReason(tel: any): string | null {
@@ -173,7 +174,7 @@ function getPrinterBlockerReason(tel: any): string | null {
 }
 
 async function pollTelemetryLoop(forceHttp = false) {
-  if (isPollingTelemetry) return;
+  if (isPollingTelemetry || (!forceHttp && isPrintingActive)) return;
   isPollingTelemetry = true;
   try {
     const printerStatus = await printerService.getPrinterTelemetry();
@@ -402,6 +403,7 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
     }
   };
 
+  isPrintingActive = true;
   try {
     const telemetry = await printerService.getPrinterTelemetry();
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -566,6 +568,8 @@ ipcMain.handle("kiosk:print-job", async (event, jobId: string, options: any) => 
     pushLog("ERROR", `Job ${jobId} crashed: ${errMsg}`);
     await reportJobStatus(jobId, { printingStatus: "FAILED", failureReason: errMsg });
     return { success: false, error: errMsg };
+  } finally {
+    isPrintingActive = false;
   }
 });
 

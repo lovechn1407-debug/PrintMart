@@ -125,6 +125,7 @@ async function reportJobStatus(jobId, payload) {
 let lastStateSignature = "";
 let lastHeartbeatSentAt = 0;
 let isPollingTelemetry = false;
+let isPrintingActive = false;
 let bgPollTimer = null;
 function getPrinterBlockerReason(tel) {
     if (!tel)
@@ -149,7 +150,7 @@ function getPrinterBlockerReason(tel) {
     return null;
 }
 async function pollTelemetryLoop(forceHttp = false) {
-    if (isPollingTelemetry)
+    if (isPollingTelemetry || (!forceHttp && isPrintingActive))
         return;
     isPollingTelemetry = true;
     try {
@@ -358,6 +359,7 @@ electron_1.ipcMain.handle("kiosk:print-job", async (event, jobId, options) => {
             event.sender.send("kiosk:print-progress", { jobId, ...payload });
         }
     };
+    isPrintingActive = true;
     try {
         const telemetry = await printerService.getPrinterTelemetry();
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -493,6 +495,9 @@ electron_1.ipcMain.handle("kiosk:print-job", async (event, jobId, options) => {
         pushLog("ERROR", `Job ${jobId} crashed: ${errMsg}`);
         await reportJobStatus(jobId, { printingStatus: "FAILED", failureReason: errMsg });
         return { success: false, error: errMsg };
+    }
+    finally {
+        isPrintingActive = false;
     }
 });
 // Real Printer Discovery & Management

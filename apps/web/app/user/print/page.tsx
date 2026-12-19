@@ -44,6 +44,7 @@ import { AppNavbar } from "@/components/AppNavbar";
 import { database, ref, onValue, get } from "@/lib/firebase";
 import { uploadDocumentInChunks } from "@/lib/clientUploader";
 import { EditableField } from "@/components/EditStudioModal";
+import { WordDocumentPreview } from "@/components/WordDocumentPreview";
 import { calculatePrintPrice, DEFAULT_GLOBAL_PRICING } from "@printmart/shared";
 import {
   PrintDraftItem,
@@ -179,10 +180,18 @@ function RealDocumentViewer({
     doc?.mimeType?.startsWith("image/") ||
     (doc?.originalFilename && /\.(jpg|jpeg|png|webp|bmp|svg)$/i.test(doc.originalFilename));
 
+  const isWordDoc =
+    doc?.mimeType === "application/msword" ||
+    doc?.mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    (doc?.originalFilename && /\.(doc|docx)$/i.test(doc.originalFilename));
+
+  const [forcePdfMode, setForcePdfMode] = useState<boolean>(false);
+
   const currentDocKey = `${docId || doc?.originalFilename || "doc"}-${orientation}`;
 
   // Reset cache if document or orientation changes
   useEffect(() => {
+    setForcePdfMode(false);
     if (loadedDocKeyRef.current !== currentDocKey) {
       pageCacheRef.current.clear();
       preRenderingSetRef.current.clear();
@@ -197,7 +206,7 @@ function RealDocumentViewer({
       return;
     }
 
-    if (isImage) {
+    if (isImage || (isWordDoc && !forcePdfMode)) {
       setLoading(false);
       setRenderError(false);
       return;
@@ -394,7 +403,24 @@ function RealDocumentViewer({
     return () => {
       cancelled = true;
     };
-  }, [docId, doc?.blobUrl, permanentApiUrl, pageIndex, orientation, isImage, currentDocKey]);
+  }, [docId, doc?.blobUrl, permanentApiUrl, pageIndex, orientation, isImage, isWordDoc, forcePdfMode, currentDocKey]);
+
+  if (isWordDoc && !forcePdfMode) {
+    return (
+      <WordDocumentPreview
+        sourceUrl={doc?.blobUrl || doc?.previewUrl || permanentApiUrl}
+        permanentApiUrl={permanentApiUrl}
+        documentId={docId}
+        filename={doc?.originalFilename}
+        pageIndex={pageIndex}
+        orientation={orientation}
+        onTotalPagesDetected={onTotalPagesDetected}
+        onDetectedAsPdf={() => setForcePdfMode(true)}
+      >
+        {children}
+      </WordDocumentPreview>
+    );
+  }
 
   if (isImage) {
     const imgSrc = doc?.blobUrl || permanentApiUrl || doc?.previewUrl;
@@ -1703,7 +1729,7 @@ function UserPrintContent() {
                     </h3>
                     <p className="text-xs text-neutral-500 max-w-xs text-center mb-5">
                       {user
-                        ? `PDF, Word (.docx), PowerPoint (.pptx), or Images up to ${maxFileSizeMb} MB (chunked upload)`
+                        ? `PDF, Word (.doc, .docx), PowerPoint (.pptx), or Images up to ${maxFileSizeMb} MB (chunked upload)`
                         : "Sign in with your campus account to select files, configure print options, and release at any kiosk."}
                     </p>
                     <button

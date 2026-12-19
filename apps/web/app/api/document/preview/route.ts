@@ -41,11 +41,33 @@ function getMimeType(filename: string, buffer?: Buffer): string {
   if (lower.endsWith(".pdf") || (buffer && buffer.slice(0, 4).toString() === "%PDF")) {
     return "application/pdf";
   }
+  if (lower.endsWith(".docx")) {
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+  if (lower.endsWith(".doc")) {
+    return "application/msword";
+  }
+  if (lower.endsWith(".pptx")) {
+    return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  }
+  if (lower.endsWith(".ppt")) {
+    return "application/vnd.ms-powerpoint";
+  }
   if (lower.endsWith(".png")) return "image/png";
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".webp")) return "image/webp";
   if (lower.endsWith(".svg")) return "image/svg+xml";
   if (lower.endsWith(".gif")) return "image/gif";
+  if (
+    buffer &&
+    buffer.length >= 8 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0
+  ) {
+    return "application/msword";
+  }
   return "application/octet-stream";
 }
 
@@ -117,7 +139,11 @@ export async function GET(req: NextRequest) {
     if (targetDoc) {
       resolvedTelegramFileId = targetDoc.telegramFileId;
       resolvedFilename = path.basename(targetDoc.originalFilename || resolvedFilename);
-      resolvedMime = targetDoc.mimeType || getMimeType(resolvedFilename);
+      const rawMime = String(targetDoc.mimeType || "").trim();
+      resolvedMime =
+        rawMime && rawMime !== "application/octet-stream"
+          ? rawMime
+          : getMimeType(resolvedFilename);
     } else if (queryKey && queryKey.startsWith("BQAC")) {
       resolvedTelegramFileId = queryKey;
     }
@@ -134,7 +160,10 @@ export async function GET(req: NextRequest) {
       telegramFileId: resolvedTelegramFileId,
       chunks: targetDoc?.chunks,
     });
-    const finalMime = resolvedMime || getMimeType(resolvedFilename, buffer);
+    const finalMime =
+      resolvedMime && resolvedMime !== "application/octet-stream"
+        ? resolvedMime
+        : getMimeType(resolvedFilename, buffer);
 
     // Cache in /tmp for subsequent requests within the same lambda instance
     if (queryKey) {

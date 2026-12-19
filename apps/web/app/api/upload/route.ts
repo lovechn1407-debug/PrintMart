@@ -10,6 +10,15 @@ import {
 import { adminDb } from "@/lib/firebaseAdmin";
 import { DocumentMetadata, DocumentChunk, MAX_FILE_SIZE_BYTES } from "@printmart/shared";
 
+function isSupportedUploadFormat(filename: string, mimeType?: string): boolean {
+  const lower = String(filename || "").toLowerCase();
+  const mime = String(mimeType || "").toLowerCase();
+  if (lower.endsWith(".pdf") || mime === "application/pdf") return true;
+  if (/\.(jpe?g|png)$/i.test(lower)) return true;
+  if (mime === "image/jpeg" || mime === "image/jpg" || mime === "image/png") return true;
+  return false;
+}
+
 function estimatePdfPageCount(buffer: Buffer): number {
   try {
     const text = buffer.toString("latin1");
@@ -69,6 +78,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Missing required document metadata or file identifier" }, { status: 400 });
       }
 
+      if (!isSupportedUploadFormat(originalFilename, mimeType)) {
+        return NextResponse.json(
+          { error: "Unsupported file format. Only PDF and Photos (.pdf, .jpg, .jpeg, .png) are supported." },
+          { status: 400 }
+        );
+      }
+
       const numFileSize = Number(fileSizeBytes) || 0;
       if (numFileSize > maxBytes) {
         return NextResponse.json(
@@ -114,6 +130,13 @@ export async function POST(req: NextRequest) {
 
     if (!file) {
       return NextResponse.json({ error: "No file provided" }, { status: 400 });
+    }
+
+    if (!isSupportedUploadFormat(file.name, file.type)) {
+      return NextResponse.json(
+        { error: "Unsupported file format. Only PDF and Photos (.pdf, .jpg, .jpeg, .png) are supported." },
+        { status: 400 }
+      );
     }
 
     if (file.size > maxBytes) {

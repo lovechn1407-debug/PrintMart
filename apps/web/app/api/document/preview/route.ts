@@ -41,33 +41,11 @@ function getMimeType(filename: string, buffer?: Buffer): string {
   if (lower.endsWith(".pdf") || (buffer && buffer.slice(0, 4).toString() === "%PDF")) {
     return "application/pdf";
   }
-  if (lower.endsWith(".docx")) {
-    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  }
-  if (lower.endsWith(".doc")) {
-    return "application/msword";
-  }
-  if (lower.endsWith(".pptx")) {
-    return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-  }
-  if (lower.endsWith(".ppt")) {
-    return "application/vnd.ms-powerpoint";
-  }
   if (lower.endsWith(".png")) return "image/png";
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".webp")) return "image/webp";
   if (lower.endsWith(".svg")) return "image/svg+xml";
   if (lower.endsWith(".gif")) return "image/gif";
-  if (
-    buffer &&
-    buffer.length >= 8 &&
-    buffer[0] === 0xd0 &&
-    buffer[1] === 0xcf &&
-    buffer[2] === 0x11 &&
-    buffer[3] === 0xe0
-  ) {
-    return "application/msword";
-  }
   return "application/octet-stream";
 }
 

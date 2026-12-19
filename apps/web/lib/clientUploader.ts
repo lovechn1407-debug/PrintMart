@@ -130,6 +130,15 @@ function uploadChunkViaXhr(params: {
   });
 }
 
+export function isSupportedPrintFile(filename: string, mimeType?: string): boolean {
+  const lower = String(filename || "").toLowerCase();
+  const mime = String(mimeType || "").toLowerCase();
+  if (lower.endsWith(".pdf") || mime === "application/pdf") return true;
+  if (/\.(jpe?g|png)$/i.test(lower)) return true;
+  if (mime === "image/jpeg" || mime === "image/jpg" || mime === "image/png") return true;
+  return false;
+}
+
 export interface UploadDocumentOptions {
   file: File;
   ownerUid?: string;
@@ -143,6 +152,12 @@ export interface UploadDocumentOptions {
  */
 export async function uploadDocumentInChunks(options: UploadDocumentOptions): Promise<any> {
   const { file, ownerUid = "anonymous", maxFileSizeMb = 100, onProgress } = options;
+
+  if (!isSupportedPrintFile(file.name, file.type)) {
+    throw new Error(
+      `"${file.name}" is not supported. Only PDF and Photo files (.pdf, .jpg, .jpeg, .png) can be printed.`
+    );
+  }
 
   const maxAllowedBytes = maxFileSizeMb * 1024 * 1024;
   if (file.size > maxAllowedBytes) {

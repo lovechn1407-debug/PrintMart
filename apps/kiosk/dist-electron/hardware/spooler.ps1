@@ -1037,9 +1037,23 @@ if ($Mode -eq "print-file") {
 
     $bmp = $script:currentBmp
     $bounds = $ev.PageBounds
-    $ratioX = $bounds.Width / $bmp.Width
-    $ratioY = $bounds.Height / $bmp.Height
-    $ratio = [Math]::Min($ratioX, $ratioY)
+    if ($isPdf) {
+      $ratioX = $bounds.Width / $bmp.Width
+      $ratioY = $bounds.Height / $bmp.Height
+      $ratio = [Math]::Min($ratioX, $ratioY)
+    } else {
+      # Keep clean margins around uploaded photos and never upscale small photos past natural DPI size
+      $padX = [int]($bounds.Width * 0.07)
+      $padY = [int]($bounds.Height * 0.07)
+      $availW = [Math]::Max(50, $bounds.Width - (2 * $padX))
+      $availH = [Math]::Max(50, $bounds.Height - (2 * $padY))
+      $fitRatio = [Math]::Min(($availW / $bmp.Width), ($availH / $bmp.Height))
+      $dpiX = if ($bmp.HorizontalResolution -ge 72) { [double]$bmp.HorizontalResolution } else { 96.0 }
+      $natUnits = ($bmp.Width / $dpiX) * 100.0
+      $natRatio = $natUnits / [Math]::Max(1, $bmp.Width)
+      $ratio = [Math]::Min($fitRatio, $natRatio)
+      if ($ratio -le 0) { $ratio = $fitRatio }
+    }
     $drawW = [int]($bmp.Width * $ratio)
     $drawH = [int]($bmp.Height * $ratio)
     $drawX = [int](($bounds.Width - $drawW) / 2)

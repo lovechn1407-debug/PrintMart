@@ -399,13 +399,13 @@ function RealDocumentViewer({
   if (isImage) {
     const imgSrc = doc?.blobUrl || permanentApiUrl || doc?.previewUrl;
     return (
-      <div className="w-full h-full flex items-center justify-center p-2 bg-white overflow-hidden">
+      <div className="absolute inset-0 flex items-center justify-center p-5 sm:p-6 bg-white overflow-hidden">
         {imgSrc ? (
-          <div className="relative inline-block max-w-full max-h-full">
+          <div className="relative w-full h-full flex items-center justify-center overflow-hidden">
             <img
               src={imgSrc}
               alt={doc?.originalFilename || "Document preview"}
-              className="max-w-full max-h-full block object-contain"
+              className="max-w-full max-h-full w-auto h-auto object-contain block"
               onError={(e) => {
                 if (permanentApiUrl && (e.target as HTMLImageElement).src !== permanentApiUrl) {
                   (e.target as HTMLImageElement).src = permanentApiUrl;

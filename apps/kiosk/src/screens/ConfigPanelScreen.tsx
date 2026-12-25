@@ -18,6 +18,16 @@ import {
   Server,
   Play,
   RefreshCw,
+  Wifi,
+  Maximize2,
+  Minimize2,
+  Lock,
+  Unlock,
+  LogOut,
+  Pin,
+  Download,
+  FolderOpen,
+  FileCode2,
 } from "lucide-react";
 import { database, ref, onValue, set, get } from "../firebase";
 import { GuillocheAura } from "../components/GuillocheAura";
@@ -26,6 +36,7 @@ import { NoticeModal } from "../components/NoticeModal";
 interface ConfigPanelScreenProps {
   machineId: string;
   machineName: string;
+  masterCode?: string;
   onExit: () => void;
   onUpdateMachine: (newId: string, newName: string) => void;
   onUnpair?: () => void;
@@ -42,12 +53,56 @@ interface LogEntry {
 export function ConfigPanelScreen({
   machineId,
   machineName,
+  masterCode = "998877",
   onExit,
   onUpdateMachine,
   onUnpair,
   onTriggerPrintJob,
 }: ConfigPanelScreenProps) {
-  const [activeTab, setActiveTab] = useState<"identity" | "hardware" | "jobs" | "logs">("hardware");
+  const [activeTab, setActiveTab] = useState<"identity" | "hardware" | "lockdown" | "jobs" | "logs">("hardware");
+
+  // Kiosk Lockdown & Wi-Fi Auto-Connect State
+  const [lockdownState, setLockdownState] = useState({
+    kioskMode: true,
+    fullscreen: true,
+    alwaysOnTop: true,
+    blockShortcuts: true,
+    blockContextMenu: true,
+  });
+  const [wifiStatus, setWifiStatus] = useState<{
+    supported?: boolean;
+    connected?: boolean;
+    ssid?: string;
+    signal?: string;
+    state?: string;
+    autoConnectEnabled?: boolean;
+    configuredSsid?: string;
+  }>({});
+  const [wifiSsidInput, setWifiSsidInput] = useState<string>("");
+  const [wifiPasswordInput, setWifiPasswordInput] = useState<string>("");
+  const [wifiAutoEnabled, setWifiAutoEnabled] = useState<boolean>(false);
+  const [savingWifi, setSavingWifi] = useState<boolean>(false);
+  const [connectingWifi, setConnectingWifi] = useState<boolean>(false);
+
+  // Auto-Detected Windows Setup Script (.ps1) State
+  const [scriptExePath, setScriptExePath] = useState<string>("");
+  const [scriptUsername, setScriptUsername] = useState<string>("");
+  const [scriptIsPackaged, setScriptIsPackaged] = useState<boolean>(false);
+  const [scriptOpts, setScriptOpts] = useState({
+    includeWifi: true,
+    includeAutoStart: true,
+    includeUpdates: true,
+    includeNotifications: true,
+    includeBackgroundApps: true,
+    includePower: true,
+  });
+  const [downloadingScript, setDownloadingScript] = useState<boolean>(false);
+  const [downloadingRestore, setDownloadingRestore] = useState<boolean>(false);
+  const [lastSavedScriptPath, setLastSavedScriptPath] = useState<string>("");
+
+  const exitCodePreview = /^\d+$/.test(String(masterCode || "").trim())
+    ? String(Number(String(masterCode).trim()) + 1).padStart(String(masterCode).trim().length, "0")
+    : "998878";
 
   const hasElectron = typeof window !== "undefined" && Boolean((window as any).kioskApi);
 
@@ -161,6 +216,33 @@ export function ConfigPanelScreen({
       if (cfg?.serverUrl) setServerUrlInput(cfg.serverUrl);
     }).catch(() => {});
 
+    kioskApi.getLockdownState?.().then((st: any) => {
+      if (st) setLockdownState(st);
+    }).catch(() => {});
+
+    kioskApi.getWifiStatus?.().then((wf: any) => {
+      if (wf) {
+        setWifiStatus(wf);
+        setWifiAutoEnabled(Boolean(wf.autoConnectEnabled));
+        setWifiSsidInput(wf.configuredSsid || wf.ssid || "");
+      }
+    }).catch(() => {});
+
+    kioskApi.getSetupScriptDefaults?.().then((defs: any) => {
+      if (defs) {
+        setScriptExePath(defs.exePath || "");
+        setScriptUsername(defs.username || "");
+        setScriptIsPackaged(Boolean(defs.isPackaged));
+        if (defs.wifiSsid) {
+          setWifiSsidInput((prev) => prev || defs.wifiSsid);
+        }
+      }
+    }).catch(() => {});
+
+    const unsubLock = kioskApi.onLockdownState?.((st: any) => {
+      if (st) setLockdownState(st);
+    });
+
     kioskApi.getLogs?.().then((buffered: LogEntry[]) => {
       if (Array.isArray(buffered) && buffered.length > 0) {
         setLogs(buffered);
@@ -186,6 +268,7 @@ export function ConfigPanelScreen({
     });
 
     return () => {
+      if (typeof unsubLock === "function") unsubLock();
       if (typeof unsubLog === "function") unsubLog();
       if (typeof unsubTel === "function") unsubTel();
     };
@@ -390,6 +473,177 @@ export function ConfigPanelScreen({
       });
     }
     await refreshHardwareTelemetry();
+  };
+
+  const handleUpdateLockdown = async (patch: Record<string, any>) => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.setLockdownState) return;
+    const res = await kioskApi.setLockdownState(patch);
+    if (res?.state) setLockdownState(res.state);
+  };
+
+  const handleExitFullscreenNow = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.exitKioskMode) return;
+    const res = await kioskApi.exitKioskMode();
+    if (res?.state) setLockdownState(res.state);
+    setModalNotice({
+      isOpen: true,
+      type: "info",
+      title: "Kiosk Fullscreen Exited",
+      message: "Fullscreen and Always-on-Top are now disabled so you can use Windows taskbar & apps. Lockdown re-enables automatically on next restart.",
+    });
+  };
+
+  const handleReLockNow = async () => {
+    await handleUpdateLockdown({
+      kioskMode: true,
+      fullscreen: true,
+      alwaysOnTop: true,
+      blockShortcuts: true,
+      blockContextMenu: true,
+      persist: true,
+    });
+    setModalNotice({
+      isOpen: true,
+      type: "success",
+      title: "Kiosk Lockdown Enabled",
+      message: "Fullscreen, Permanent Always-on-Top, and shortcut blocks are active.",
+    });
+  };
+
+  const handleQuitApp = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.quitApp) return;
+    if (!confirm("Close the PrintMart Kiosk app and return to Windows?")) return;
+    await kioskApi.quitApp();
+  };
+
+  const handleSaveWifiConfig = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.saveWifiConfig) return;
+    setSavingWifi(true);
+    try {
+      const res = await kioskApi.saveWifiConfig({
+        enabled: wifiAutoEnabled,
+        ssid: wifiSsidInput.trim(),
+        password: wifiPasswordInput || undefined,
+      });
+      if (!res?.success) {
+        setModalNotice({
+          isOpen: true,
+          type: "error",
+          title: "Wi-Fi Profile Error",
+          message: res?.error || "Could not save Wi-Fi profile.",
+        });
+      } else {
+        if (res.wifi) setWifiStatus(res.wifi);
+        setWifiPasswordInput("");
+        setModalNotice({
+          isOpen: true,
+          type: "success",
+          title: "Wi-Fi Auto-Connect Saved",
+          message: wifiAutoEnabled
+            ? `Windows profile & watchdog enabled for "${wifiSsidInput.trim()}".`
+            : "Wi-Fi auto-connect watchdog disabled.",
+        });
+      }
+    } finally {
+      setSavingWifi(false);
+    }
+  };
+
+  const handleConnectWifiNow = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.connectWifiNow) return;
+    setConnectingWifi(true);
+    try {
+      const res = await kioskApi.connectWifiNow(wifiSsidInput.trim());
+      if (res?.wifi) setWifiStatus(res.wifi);
+      setModalNotice({
+        isOpen: true,
+        type: res?.success ? "success" : "error",
+        title: res?.success ? "Wi-Fi Connecting" : "Wi-Fi Connect Failed",
+        message: res?.success
+          ? `Connect command sent for "${wifiSsidInput.trim() || wifiStatus.configuredSsid}".`
+          : res?.error || "Could not connect to Wi-Fi.",
+      });
+    } finally {
+      setConnectingWifi(false);
+    }
+  };
+
+  const handleDownloadSetupScript = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.downloadSetupScript) {
+      setModalNotice({
+        isOpen: true,
+        type: "info",
+        title: "Electron App Required",
+        message: "Open Staff Mode inside the Electron Kiosk app to auto-detect paths and download the configured .ps1 script.",
+      });
+      return;
+    }
+    setDownloadingScript(true);
+    try {
+      const res = await kioskApi.downloadSetupScript({
+        exePath: scriptExePath.trim(),
+        username: scriptUsername.trim(),
+        includeWifi: scriptOpts.includeWifi,
+        wifiSsid: wifiSsidInput.trim(),
+        wifiPassword: wifiPasswordInput,
+        includeAutoStart: scriptOpts.includeAutoStart,
+        includeUpdates: scriptOpts.includeUpdates,
+        includeNotifications: scriptOpts.includeNotifications,
+        includeBackgroundApps: scriptOpts.includeBackgroundApps,
+        includePower: scriptOpts.includePower,
+      });
+      if (!res?.success) {
+        setModalNotice({
+          isOpen: true,
+          type: "error",
+          title: "Download Failed",
+          message: res?.error || "Could not save setup-kiosk-windows.ps1",
+        });
+      } else {
+        setLastSavedScriptPath(res.filePath || "");
+        setModalNotice({
+          isOpen: true,
+          type: "success",
+          title: "Setup Script Downloaded!",
+          message: `Saved to: ${res.filePath}\n\nRight-click the file → Run with PowerShell (as Administrator) on the kiosk PC. No CMD prompts will be asked!`,
+        });
+      }
+    } finally {
+      setDownloadingScript(false);
+    }
+  };
+
+  const handleDownloadRestoreScript = async () => {
+    const kioskApi = (window as any).kioskApi;
+    if (!kioskApi?.downloadRestoreScript) return;
+    setDownloadingRestore(true);
+    try {
+      const res = await kioskApi.downloadRestoreScript();
+      if (res?.success) {
+        setLastSavedScriptPath(res.filePath || "");
+        setModalNotice({
+          isOpen: true,
+          type: "success",
+          title: "Restore Script Downloaded!",
+          message: `Saved to: ${res.filePath}\n\nRun as Administrator anytime to undo all kiosk Windows changes.`,
+        });
+      } else {
+        setModalNotice({
+          isOpen: true,
+          type: "error",
+          title: "Download Failed",
+          message: res?.error || "Could not save restore-windows.ps1",
+        });
+      }
+    } finally {
+      setDownloadingRestore(false);
+    }
   };
 
   // Save Backend Server URL in Electron
@@ -618,6 +872,17 @@ export function ConfigPanelScreen({
           >
             <Sliders className="w-4 h-4 text-[#0c831f]" />
             <span>Identity &amp; Pairing</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("lockdown")}
+            className={`flex-1 py-2 px-3 text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all cursor-pointer border-0 whitespace-nowrap ${
+              activeTab === "lockdown" ? "bg-white text-neutral-900 shadow-xs" : "text-neutral-600 hover:text-neutral-900"
+            }`}
+          >
+            <Lock className="w-4 h-4 text-[#0c831f]" />
+            <span>Kiosk &amp; Wi-Fi</span>
           </button>
 
           <button
@@ -1397,6 +1662,394 @@ export function ConfigPanelScreen({
             </div>
           </div>
         )}
+        {/* ════ TAB: KIOSK LOCKDOWN & WI-FI AUTO-CONNECT ════ */}
+        {activeTab === "lockdown" && (
+          <div className="space-y-4 animate-in fade-in duration-150">
+            {/* Kiosk Mode Controls */}
+            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-neutral-100">
+                <div>
+                  <h2 className="font-bold text-base text-neutral-900 flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#0c831f]" />
+                    <span>Kiosk Fullscreen &amp; Always-on-Top Controls</span>
+                  </h2>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    Quick Exit Pass (Master PIN + 1):{" "}
+                    <code className="font-mono font-bold text-[#0c831f] bg-emerald-50 px-1.5 py-0.5 rounded">
+                      {exitCodePreview}
+                    </code>{" "}
+                    — exits fullscreen &amp; disables always-on-top temporarily.
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full self-start sm:self-auto ${
+                    lockdownState.kioskMode && lockdownState.alwaysOnTop
+                      ? "bg-emerald-50 text-[#0c831f]"
+                      : "bg-amber-50 text-amber-800"
+                  }`}
+                >
+                  {lockdownState.kioskMode && lockdownState.alwaysOnTop ? "LOCKED" : "UNLOCKED"}
+                </span>
+              </div>
+
+              {!hasElectron && (
+                <div className="p-3 rounded-xl bg-amber-50 text-amber-900 text-xs font-medium">
+                  Running in Web Browser preview. Launch the Electron Kiosk desktop app to control fullscreen, always-on-top, and Wi-Fi.
+                </div>
+              )}
+
+              {/* Quick Action Buttons */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  disabled={!hasElectron}
+                  onClick={handleExitFullscreenNow}
+                  className="h-10 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer border-0 disabled:opacity-50"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                  <span>Exit Fullscreen</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!hasElectron}
+                  onClick={handleReLockNow}
+                  className="h-10 px-4 rounded-xl bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer border-0 disabled:opacity-50"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>Re-Lock Kiosk Now</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!hasElectron}
+                  onClick={handleQuitApp}
+                  className="h-10 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer border-0 disabled:opacity-50"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Quit App to Windows</span>
+                </button>
+              </div>
+
+              {/* Individual Toggles */}
+              <div className="divide-y divide-neutral-100 pt-1">
+                {[
+                  {
+                    key: "fullscreen",
+                    label: "Fullscreen / Kiosk Mode",
+                    desc: "Fills the entire monitor and hides window borders & taskbar.",
+                    icon: Maximize2,
+                    value: lockdownState.kioskMode || lockdownState.fullscreen,
+                    onToggle: () => {
+                      const next = !(lockdownState.kioskMode || lockdownState.fullscreen);
+                      handleUpdateLockdown({ kioskMode: next, fullscreen: next });
+                    },
+                  },
+                  {
+                    key: "alwaysOnTop",
+                    label: "Permanent Always-on-Top",
+                    desc: "Forces kiosk to stay in front of all popups & windows (screen-saver Z-level).",
+                    icon: Pin,
+                    value: lockdownState.alwaysOnTop,
+                    onToggle: () => handleUpdateLockdown({ alwaysOnTop: !lockdownState.alwaysOnTop }),
+                  },
+                  {
+                    key: "blockShortcuts",
+                    label: "Block Shortcuts & DevTools",
+                    desc: "Disables Alt+F4, F11, F12, Ctrl+R, Ctrl+W, Ctrl+N, and Ctrl+Shift+I.",
+                    icon: Unlock,
+                    value: lockdownState.blockShortcuts,
+                    onToggle: () => handleUpdateLockdown({ blockShortcuts: !lockdownState.blockShortcuts }),
+                  },
+                  {
+                    key: "blockContextMenu",
+                    label: "Disable Right-Click Menu",
+                    desc: "Prevents browser/touch long-press context menus.",
+                    icon: ShieldCheck,
+                    value: lockdownState.blockContextMenu,
+                    onToggle: () => handleUpdateLockdown({ blockContextMenu: !lockdownState.blockContextMenu }),
+                  },
+                ].map((row) => {
+                  const Icon = row.icon;
+                  return (
+                    <div key={row.key} className="py-3 flex items-center justify-between gap-4">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-neutral-100 text-neutral-700 flex items-center justify-center shrink-0">
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs sm:text-sm font-bold text-neutral-900 block">
+                            {row.label}
+                          </span>
+                          <span className="text-[11px] text-neutral-500 block">{row.desc}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!hasElectron}
+                        onClick={row.onToggle}
+                        className={`w-11 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer border-0 disabled:opacity-50 ${
+                          row.value ? "bg-[#0c831f]" : "bg-neutral-300"
+                        }`}
+                        aria-label={row.label}
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-full bg-white shadow-xs absolute top-0.5 transition-all ${
+                            row.value ? "left-[22px]" : "left-0.5"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Wi-Fi Auto-Connect & Watchdog */}
+            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-neutral-100">
+                <div>
+                  <h2 className="font-bold text-base text-neutral-900 flex items-center gap-2">
+                    <Wifi className="w-4 h-4 text-[#0c831f]" />
+                    <span>Wi-Fi Auto-Connect &amp; Watchdog</span>
+                  </h2>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    Saves a Windows auto-connect Wi-Fi profile and reconnects every 15s if dropped.
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full self-start sm:self-auto ${
+                    wifiStatus.connected ? "bg-emerald-50 text-[#0c831f]" : "bg-rose-50 text-rose-700"
+                  }`}
+                >
+                  {wifiStatus.connected
+                    ? `Connected: ${wifiStatus.ssid}${wifiStatus.signal ? ` (${wifiStatus.signal})` : ""}`
+                    : "Disconnected"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 bg-neutral-50 p-3.5 rounded-xl">
+                <div>
+                  <span className="text-xs sm:text-sm font-bold text-neutral-900 block">
+                    Enable Auto-Reconnect Watchdog
+                  </span>
+                  <span className="text-[11px] text-neutral-500 block">
+                    Automatically runs netsh reconnect if Wi-Fi drops.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!hasElectron}
+                  onClick={() => setWifiAutoEnabled((v) => !v)}
+                  className={`w-11 h-6 rounded-full transition-colors relative shrink-0 cursor-pointer border-0 disabled:opacity-50 ${
+                    wifiAutoEnabled ? "bg-[#0c831f]" : "bg-neutral-300"
+                  }`}
+                  aria-label="Enable Wi-Fi auto-reconnect watchdog"
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-white shadow-xs absolute top-0.5 transition-all ${
+                      wifiAutoEnabled ? "left-[22px]" : "left-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-neutral-700 block">Wi-Fi SSID (Network Name)</label>
+                  <input
+                    type="text"
+                    value={wifiSsidInput}
+                    onChange={(e) => setWifiSsidInput(e.target.value)}
+                    placeholder="e.g. Campus-WiFi"
+                    className="w-full h-10 px-3 text-xs font-medium bg-neutral-50 rounded-xl border border-neutral-200 focus:border-[#0c831f] focus:bg-white outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-neutral-700 block">
+                    Wi-Fi Password <span className="font-normal text-neutral-400">(stored in Windows, not JSON)</span>
+                  </label>
+                  <input
+                    type="password"
+                    value={wifiPasswordInput}
+                    onChange={(e) => setWifiPasswordInput(e.target.value)}
+                    placeholder="Leave empty if already saved in Windows"
+                    className="w-full h-10 px-3 text-xs font-medium bg-neutral-50 rounded-xl border border-neutral-200 focus:border-[#0c831f] focus:bg-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={!hasElectron || savingWifi || !wifiSsidInput.trim()}
+                  onClick={handleSaveWifiConfig}
+                  className="px-4 py-2 rounded-xl bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold text-xs cursor-pointer border-0 disabled:opacity-50"
+                >
+                  {savingWifi ? "Saving..." : "Save Auto-Connect Profile"}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasElectron || connectingWifi || !wifiSsidInput.trim()}
+                  onClick={handleConnectWifiNow}
+                  className="px-4 py-2 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-bold text-xs cursor-pointer border-0 disabled:opacity-50"
+                >
+                  {connectingWifi ? "Connecting..." : "Connect Now"}
+                </button>
+              </div>
+            </div>
+
+            {/* One-Click Windows Setup Script (.ps1) Generator */}
+            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-[0_2px_12px_rgba(0,0,0,0.04)] border-0 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-neutral-100">
+                <div>
+                  <h2 className="font-bold text-base text-neutral-900 flex items-center gap-2">
+                    <FileCode2 className="w-4 h-4 text-[#0c831f]" />
+                    <span>Windows Setup Script (.ps1) — One-Click Download</span>
+                  </h2>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    Auto-detects your Kiosk EXE path, Windows user, and Wi-Fi settings above. Zero CMD prompts when run!
+                  </p>
+                </div>
+                <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-[#0c831f] self-start sm:self-auto">
+                  {scriptIsPackaged ? "Packaged EXE Detected" : "Auto-Detected"}
+                </span>
+              </div>
+
+              {/* Auto-Detected Path & User */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="text-[11px] font-bold text-neutral-600 uppercase tracking-wider block">
+                    Detected App EXE Path
+                  </label>
+                  <input
+                    type="text"
+                    value={scriptExePath}
+                    onChange={(e) => setScriptExePath(e.target.value)}
+                    placeholder="Auto-detected on Electron launch..."
+                    className="w-full h-9 px-3 text-[11px] font-mono bg-neutral-50 rounded-xl border border-neutral-200 focus:border-[#0c831f] focus:bg-white outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-neutral-600 uppercase tracking-wider block">
+                    Windows User
+                  </label>
+                  <input
+                    type="text"
+                    value={scriptUsername}
+                    onChange={(e) => setScriptUsername(e.target.value)}
+                    placeholder="Auto-detected"
+                    className="w-full h-9 px-3 text-[11px] font-mono bg-neutral-50 rounded-xl border border-neutral-200 focus:border-[#0c831f] focus:bg-white outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Included Options */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                {[
+                  {
+                    key: "includeWifi" as const,
+                    label: "Include Wi-Fi Auto-Connect",
+                    desc: wifiSsidInput.trim()
+                      ? `Uses "${wifiSsidInput.trim()}" from above${wifiPasswordInput ? " (with password)" : " (existing profile)"}`
+                      : "Enter a Wi-Fi SSID above to embed it",
+                  },
+                  {
+                    key: "includeAutoStart" as const,
+                    label: "Auto-Start via Task Scheduler",
+                    desc: "Launches on login & restarts on crash (keeps Explorer)",
+                  },
+                  {
+                    key: "includeUpdates" as const,
+                    label: "Disable Windows Update Popups",
+                    desc: "Stops auto-update prompts & forced reboots",
+                  },
+                  {
+                    key: "includeNotifications" as const,
+                    label: "Disable System Popups & Toasts",
+                    desc: "Turns off notifications, tips, AutoPlay & Sticky Keys",
+                  },
+                  {
+                    key: "includeBackgroundApps" as const,
+                    label: "Disable Edge & OneDrive Auto-Run",
+                    desc: "Stops Edge startup boost & OneDrive launch",
+                  },
+                  {
+                    key: "includePower" as const,
+                    label: "Keep Screen Awake (No Sleep)",
+                    desc: "Disables sleep, hibernate, display timeout & screen saver",
+                  },
+                ].map((opt) => (
+                  <label
+                    key={opt.key}
+                    className={`flex items-start gap-2.5 p-2.5 rounded-xl cursor-pointer transition-colors ${
+                      scriptOpts[opt.key] ? "bg-emerald-50/60" : "bg-neutral-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={scriptOpts[opt.key]}
+                      onChange={(e) =>
+                        setScriptOpts((prev) => ({ ...prev, [opt.key]: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[#0c831f] mt-0.5 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-neutral-900 block">{opt.label}</span>
+                      <span className="text-[10.5px] text-neutral-500 block leading-snug">{opt.desc}</span>
+                    </div>
+                  </label>
+                ))}
+              </div>
+
+              {/* One-Click Download Buttons */}
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-neutral-100">
+                <button
+                  type="button"
+                  disabled={downloadingScript}
+                  onClick={handleDownloadSetupScript}
+                  className="px-4 py-2.5 rounded-xl bg-[#0c831f] hover:bg-[#0a6e1a] text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer border-0 disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{downloadingScript ? "Generating..." : "Download Setup Script (.ps1)"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!hasElectron || downloadingRestore}
+                  onClick={handleDownloadRestoreScript}
+                  className="px-4 py-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-800 font-bold text-xs flex items-center gap-1.5 cursor-pointer border-0 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{downloadingRestore ? "Saving..." : "Download Restore Script (.ps1)"}</span>
+                </button>
+
+                {lastSavedScriptPath && (
+                  <button
+                    type="button"
+                    onClick={() => (window as any).kioskApi?.revealFile?.(lastSavedScriptPath)}
+                    className="px-3.5 py-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer border-0"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Show in Folder</span>
+                  </button>
+                )}
+              </div>
+
+              {lastSavedScriptPath && (
+                <p className="text-[11px] font-mono text-emerald-700 bg-emerald-50 px-3 py-2 rounded-lg break-all">
+                  Last saved: {lastSavedScriptPath}
+                </p>
+              )}
+
+              <p className="text-[11px] text-neutral-500 leading-relaxed">
+                After downloading, right-click <strong>setup-kiosk-windows.ps1</strong> on the kiosk PC →{" "}
+                <strong>Run with PowerShell (as Administrator)</strong>. (Windows Defender &amp; Task Manager stay enabled.)
+              </p>
+            </div>
+          </div>
+        )}
+
       </main>
 
       <NoticeModal

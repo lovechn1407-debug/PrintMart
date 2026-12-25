@@ -40,7 +40,7 @@ fs.writeFileSync(path.join(stageDir, "package.json"), JSON.stringify(stagePkg, n
 
 const builderConfig = {
   appId: "com.printmart.kiosk",
-  productName: "PrintMart Kiosk",
+  productName: "PrintmartKiosk",
   electronVersion: "34.5.8",
   electronDist: electronDistDir,
   npmRebuild: false,
@@ -52,6 +52,7 @@ const builderConfig = {
   asarUnpack: ["dist-electron/hardware/spooler.ps1"],
   win: {
     target: ["dir"],
+    executableName: "PrintmartKiosk",
     signAndEditExecutable: false,
   },
 };
@@ -65,7 +66,7 @@ try {
     stdio: "inherit",
     cwd: kioskDir,
   });
-  console.log("Windows Electron Kiosk packaged at:", path.join(releaseDir, "win-unpacked", "PrintMart Kiosk.exe"));
+  console.log("Windows Electron Kiosk packaged at:", path.join(releaseDir, "win-unpacked", "PrintmartKiosk.exe"));
 } finally {
   fs.rmSync(stageDir, { recursive: true, force: true });
 }

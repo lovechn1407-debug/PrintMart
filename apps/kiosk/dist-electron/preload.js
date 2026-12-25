@@ -17,6 +17,22 @@ electron_1.contextBridge.exposeInMainWorld("kioskApi", {
     setServerUrl: (url) => electron_1.ipcRenderer.invoke("kiosk:set-server-url", url),
     getLogs: () => electron_1.ipcRenderer.invoke("kiosk:get-logs"),
     getConfig: () => electron_1.ipcRenderer.invoke("kiosk:get-config"),
+    getLockdownState: () => electron_1.ipcRenderer.invoke("kiosk:get-lockdown-state"),
+    setLockdownState: (patch) => electron_1.ipcRenderer.invoke("kiosk:set-lockdown-state", patch),
+    exitKioskMode: () => electron_1.ipcRenderer.invoke("kiosk:exit-kiosk-mode"),
+    quitApp: () => electron_1.ipcRenderer.invoke("kiosk:quit-app"),
+    getWifiStatus: () => electron_1.ipcRenderer.invoke("kiosk:get-wifi-status"),
+    saveWifiConfig: (payload) => electron_1.ipcRenderer.invoke("kiosk:save-wifi-config", payload),
+    connectWifiNow: (ssid) => electron_1.ipcRenderer.invoke("kiosk:connect-wifi-now", ssid),
+    getSetupScriptDefaults: () => electron_1.ipcRenderer.invoke("kiosk:get-setup-script-defaults"),
+    downloadSetupScript: (opts) => electron_1.ipcRenderer.invoke("kiosk:download-setup-script", opts),
+    downloadRestoreScript: () => electron_1.ipcRenderer.invoke("kiosk:download-restore-script"),
+    revealFile: (filePath) => electron_1.ipcRenderer.invoke("kiosk:reveal-file", filePath),
+    onLockdownState: (callback) => {
+        const handler = (_, data) => callback(data);
+        electron_1.ipcRenderer.on("kiosk:lockdown-state", handler);
+        return () => electron_1.ipcRenderer.removeListener("kiosk:lockdown-state", handler);
+    },
     onPrintProgress: (callback) => {
         const handler = (_, data) => callback(data);
         electron_1.ipcRenderer.on("kiosk:print-progress", handler);

@@ -338,6 +338,7 @@ export default function App() {
         <ConfigPanelScreen
           machineId={machineId}
           machineName={machineName}
+          masterCode={masterCode}
           onExit={() => setCurrentScreen(activeOverlay ? "overlay" : "otp")}
           onUpdateMachine={(newId, newName) => {
             setMachineId(newId);

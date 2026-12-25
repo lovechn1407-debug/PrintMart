@@ -17,7 +17,7 @@
   },
   "build": {
     "appId": "com.printmart.kiosk",
-    "productName": "PrintMart Kiosk",
+    "productName": "PrintmartKiosk",
     "electronVersion": "34.5.8",
     "electronDist": "../../node_modules/electron/dist",
     "npmRebuild": false,
@@ -36,7 +36,8 @@
     "win": {
       "target": [
         "dir"
-      ]
+      ],
+      "executableName": "PrintmartKiosk"
     }
   },
   "dependencies": {

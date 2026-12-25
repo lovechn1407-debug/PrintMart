@@ -317,7 +317,40 @@ export function OtpScreen({
     }
   };
 
+  const getExitFullscreenCode = (code: string): string => {
+    const clean = String(code || "").trim();
+    if (!/^\d+$/.test(clean)) return "";
+    const next = String(Number(clean) + 1);
+    return next.length < clean.length ? next.padStart(clean.length, "0") : next;
+  };
+
+  const isExitFullscreenCode = (input: string): boolean => {
+    const clean = String(input || "").trim();
+    if (!clean) return false;
+    const dynamicExit = getExitFullscreenCode(masterCode);
+    return (Boolean(dynamicExit) && clean === dynamicExit) || clean === "998878";
+  };
+
+  const handleExitFullscreenViaPin = async () => {
+    setDigits([]);
+    setIsStaffModalOpen(false);
+    setStaffPinInput("");
+    const kioskApi = (window as any).kioskApi;
+    if (kioskApi?.exitKioskMode) {
+      await kioskApi.exitKioskMode();
+      setNoticeMessage("Fullscreen & Always-on-Top disabled. Open Staff Mode to re-enable kiosk lockdown.");
+    } else {
+      setNoticeMessage("Fullscreen exit code recognized (available in Electron Kiosk app).");
+    }
+  };
+
   const handleSubmit = async (otpStr: string) => {
+    // Check Master Password + 1 (Exit Fullscreen & Always-on-Top)
+    if (isExitFullscreenCode(otpStr)) {
+      await handleExitFullscreenViaPin();
+      return;
+    }
+
     // Check Master Maintenance PIN
     if (otpStr === masterCode || otpStr === "998877") {
       setDigits([]);
@@ -447,8 +480,12 @@ export function OtpScreen({
     }
   };
 
-  const handleVerifyStaffPin = () => {
+  const handleVerifyStaffPin = async () => {
     const cleanPin = staffPinInput.trim();
+    if (isExitFullscreenCode(cleanPin)) {
+      await handleExitFullscreenViaPin();
+      return;
+    }
     if (cleanPin === masterCode || cleanPin === "998877") {
       setIsStaffModalOpen(false);
       setStaffPinInput("");

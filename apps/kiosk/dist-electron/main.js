@@ -6,17 +6,30 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const electron_1 = require("electron");
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
+const os_1 = __importDefault(require("os"));
 const http_1 = __importDefault(require("http"));
 const printerService_1 = require("./hardware/printerService");
 const preloadAgent_1 = require("./hardware/preloadAgent");
+const wifiService_1 = require("./hardware/wifiService");
+const setupScriptGenerator_1 = require("./hardware/setupScriptGenerator");
 let mainWindow = null;
 let staticServer = null;
+let allowAppQuit = false;
+let keepOnTopTimer = null;
+let wifiWatchdogTimer = null;
 const DEFAULT_PROD_URL = "https://itsprintmart.vercel.app";
 const DEFAULT_LOCAL_URL = "http://localhost:3000";
 function getConfigFilePath() {
     const userDataPath = electron_1.app ? electron_1.app.getPath("userData") : process.cwd();
     return path_1.default.join(userDataPath, "kiosk-config.json");
 }
+const DEFAULT_LOCKDOWN = {
+    kioskMode: true,
+    fullscreen: true,
+    alwaysOnTop: true,
+    blockShortcuts: true,
+    blockContextMenu: true,
+};
 function loadLocalConfig() {
     const fallback = {
         machineId: process.env.PRINTMART_MACHINE_ID || "",
@@ -24,6 +37,8 @@ function loadLocalConfig() {
         serverUrl: process.env.PRINTMART_SERVER_URL || "",
         tonerBaselinePageCount: null,
         tonerRatedYieldPages: 2600,
+        lockdown: { ...DEFAULT_LOCKDOWN },
+        wifiAutoConnect: { enabled: false, ssid: "" },
     };
     try {
         const file = getConfigFilePath();
@@ -39,6 +54,17 @@ function loadLocalConfig() {
                 tonerRatedYieldPages: typeof parsed.tonerRatedYieldPages === "number" && parsed.tonerRatedYieldPages >= 100
                     ? parsed.tonerRatedYieldPages
                     : 2600,
+                lockdown: {
+                    kioskMode: parsed.lockdown?.kioskMode !== false,
+                    fullscreen: parsed.lockdown?.fullscreen !== false,
+                    alwaysOnTop: parsed.lockdown?.alwaysOnTop !== false,
+                    blockShortcuts: parsed.lockdown?.blockShortcuts !== false,
+                    blockContextMenu: parsed.lockdown?.blockContextMenu !== false,
+                },
+                wifiAutoConnect: {
+                    enabled: Boolean(parsed.wifiAutoConnect?.enabled),
+                    ssid: String(parsed.wifiAutoConnect?.ssid || ""),
+                },
             };
         }
     }
@@ -57,6 +83,139 @@ function saveLocalConfig(cfg) {
 const localConfig = loadLocalConfig();
 let CURRENT_MACHINE_ID = localConfig.machineId || "";
 let SERVER_URL = localConfig.serverUrl || DEFAULT_LOCAL_URL;
+let lockdownState = {
+    ...DEFAULT_LOCKDOWN,
+    ...(localConfig.lockdown || {}),
+};
+let wifiAutoConnect = {
+    enabled: Boolean(localConfig.wifiAutoConnect?.enabled),
+    ssid: String(localConfig.wifiAutoConnect?.ssid || ""),
+};
+const BLOCKED_GLOBAL_SHORTCUTS = [
+    "Alt+F4",
+    "F11",
+    "F12",
+    "CommandOrControl+Shift+I",
+    "CommandOrControl+Shift+J",
+    "CommandOrControl+Shift+C",
+    "CommandOrControl+R",
+    "CommandOrControl+Shift+R",
+    "CommandOrControl+W",
+    "CommandOrControl+N",
+];
+function syncGlobalShortcuts() {
+    try {
+        electron_1.globalShortcut.unregisterAll();
+    }
+    catch { }
+    if (!lockdownState.blockShortcuts)
+        return;
+    for (const acc of BLOCKED_GLOBAL_SHORTCUTS) {
+        try {
+            electron_1.globalShortcut.register(acc, () => {
+                // Intentionally swallowed while kiosk shortcut lock is active
+            });
+        }
+        catch { }
+    }
+}
+function broadcastLockdownState() {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("kiosk:lockdown-state", { ...lockdownState });
+    }
+}
+function applyLockdownToWindow() {
+    if (!mainWindow || mainWindow.isDestroyed())
+        return;
+    mainWindow.setMenuBarVisibility(false);
+    mainWindow.setAutoHideMenuBar(true);
+    if (lockdownState.kioskMode) {
+        mainWindow.setKiosk(true);
+        mainWindow.setFullScreen(true);
+    }
+    else {
+        mainWindow.setKiosk(false);
+        mainWindow.setFullScreen(lockdownState.fullscreen);
+    }
+    if (lockdownState.alwaysOnTop) {
+        mainWindow.setAlwaysOnTop(true, "screen-saver");
+        mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+        mainWindow.setSkipTaskbar(true);
+        mainWindow.setMinimizable(false);
+        mainWindow.setClosable(false);
+        if (!mainWindow.isVisible())
+            mainWindow.show();
+        mainWindow.moveTop();
+    }
+    else {
+        mainWindow.setAlwaysOnTop(false);
+        mainWindow.setSkipTaskbar(false);
+        mainWindow.setMinimizable(true);
+        mainWindow.setClosable(true);
+    }
+    const lockedBounds = lockdownState.kioskMode || lockdownState.fullscreen;
+    mainWindow.setResizable(!lockedBounds);
+    mainWindow.setMovable(!lockedBounds);
+    mainWindow.setMaximizable(!lockedBounds);
+    if (!lockedBounds) {
+        mainWindow.setBounds({ width: 1180, height: 800 });
+        mainWindow.center();
+    }
+    syncGlobalShortcuts();
+    broadcastLockdownState();
+}
+function startKeepOnTopWatchdog() {
+    if (keepOnTopTimer)
+        clearInterval(keepOnTopTimer);
+    keepOnTopTimer = setInterval(() => {
+        if (!mainWindow || mainWindow.isDestroyed())
+            return;
+        if (!lockdownState.alwaysOnTop)
+            return;
+        try {
+            if (mainWindow.isMinimized())
+                mainWindow.restore();
+            if (!mainWindow.isVisible())
+                mainWindow.show();
+            mainWindow.setAlwaysOnTop(true, "screen-saver");
+            mainWindow.moveTop();
+            if (lockdownState.kioskMode && !mainWindow.isFullScreen()) {
+                mainWindow.setKiosk(true);
+            }
+            if (!mainWindow.isFocused()) {
+                mainWindow.focus();
+            }
+        }
+        catch { }
+    }, 1500);
+}
+function startWifiWatchdog() {
+    if (wifiWatchdogTimer)
+        clearInterval(wifiWatchdogTimer);
+    const check = async () => {
+        if (!wifiAutoConnect.enabled || !wifiAutoConnect.ssid.trim())
+            return;
+        const status = await (0, wifiService_1.getWifiStatus)();
+        if (!status.supported)
+            return;
+        const target = wifiAutoConnect.ssid.trim().toLowerCase();
+        const cur = (status.ssid || "").trim().toLowerCase();
+        if (!status.connected || cur !== target) {
+            pushLog("WARNING", `Wi-Fi disconnected (current: "${status.ssid || "none"}"). Connecting to "${wifiAutoConnect.ssid}"...`);
+            const res = await (0, wifiService_1.connectToWifi)(wifiAutoConnect.ssid);
+            if (res.success) {
+                pushLog("SUCCESS", `Wi-Fi reconnect requested for "${wifiAutoConnect.ssid}"`);
+            }
+            else {
+                pushLog("ERROR", `Wi-Fi reconnect failed: ${res.error}`);
+            }
+        }
+    };
+    check().catch(() => { });
+    wifiWatchdogTimer = setInterval(() => {
+        check().catch(() => { });
+    }, 15000);
+}
 const printerService = new printerService_1.PrinterService(localConfig.selectedPrinter, localConfig.tonerBaselinePageCount ?? null, localConfig.tonerRatedYieldPages ?? 2600);
 const preloadAgent = new preloadAgent_1.PreloadAgent(SERVER_URL, CURRENT_MACHINE_ID);
 const recentLogs = [];
@@ -266,25 +425,83 @@ function startEmbeddedDistServer() {
     });
 }
 async function createWindow() {
+    electron_1.Menu.setApplicationMenu(null);
     mainWindow = new electron_1.BrowserWindow({
         title: "PrintMart Kiosk Terminal",
-        width: 1024,
-        height: 768,
-        fullscreen: false,
-        autoHideMenuBar: false,
-        alwaysOnTop: true,
+        width: 1180,
+        height: 800,
+        frame: !lockdownState.kioskMode && !lockdownState.fullscreen,
+        kiosk: lockdownState.kioskMode,
+        fullscreen: lockdownState.kioskMode || lockdownState.fullscreen,
+        autoHideMenuBar: true,
+        skipTaskbar: lockdownState.alwaysOnTop,
+        alwaysOnTop: lockdownState.alwaysOnTop,
+        resizable: !lockdownState.kioskMode && !lockdownState.fullscreen,
+        movable: !lockdownState.kioskMode && !lockdownState.fullscreen,
+        minimizable: !lockdownState.alwaysOnTop,
+        maximizable: !lockdownState.kioskMode && !lockdownState.fullscreen,
+        closable: !lockdownState.alwaysOnTop,
         center: true,
         webPreferences: {
             preload: path_1.default.join(__dirname, "preload.js"),
             nodeIntegration: false,
             contextIsolation: true,
+            devTools: true,
         },
     });
+    mainWindow.removeMenu();
     mainWindow.show();
     mainWindow.focus();
-    setTimeout(() => {
-        mainWindow?.setAlwaysOnTop(false);
-    }, 3000);
+    applyLockdownToWindow();
+    // Block external popups / new browser windows
+    mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    // Disable pinch-zoom
+    mainWindow.webContents.setVisualZoomLevelLimits(1, 1).catch(() => { });
+    // Disable right-click context menu when locked
+    mainWindow.webContents.on("context-menu", (event) => {
+        if (lockdownState.blockContextMenu)
+            event.preventDefault();
+    });
+    // Intercept DevTools, reload, zoom, close shortcuts while locked
+    mainWindow.webContents.on("before-input-event", (event, input) => {
+        if (!lockdownState.blockShortcuts)
+            return;
+        const key = String(input.key || "").toLowerCase();
+        const ctrlOrCmd = input.control || input.meta;
+        if (key === "f11" ||
+            key === "f12" ||
+            (input.alt && key === "f4") ||
+            (ctrlOrCmd && ["r", "w", "n", "q", "+", "=", "-", "0"].includes(key)) ||
+            (ctrlOrCmd && input.shift && ["i", "j", "c", "r"].includes(key))) {
+            event.preventDefault();
+        }
+    });
+    // Re-assert top-most focus when blur/minimize/hide occurs while locked
+    mainWindow.on("blur", () => {
+        if (lockdownState.alwaysOnTop && mainWindow && !mainWindow.isDestroyed()) {
+            setTimeout(() => {
+                if (!lockdownState.alwaysOnTop || !mainWindow || mainWindow.isDestroyed())
+                    return;
+                mainWindow.setAlwaysOnTop(true, "screen-saver");
+                mainWindow.moveTop();
+                mainWindow.focus();
+            }, 100);
+        }
+    });
+    mainWindow.on("minimize", () => {
+        if (lockdownState.alwaysOnTop) {
+            mainWindow?.restore();
+            mainWindow?.setAlwaysOnTop(true, "screen-saver");
+            mainWindow?.moveTop();
+            mainWindow?.focus();
+        }
+    });
+    mainWindow.on("close", (event) => {
+        if (!allowAppQuit && (lockdownState.kioskMode || lockdownState.alwaysOnTop)) {
+            event.preventDefault();
+            pushLog("WARNING", "Window close blocked while Kiosk Lockdown is active. Use Master PIN + 1 or Staff Mode.");
+        }
+    });
     mainWindow.webContents.session.clearCache().catch(() => { });
     // Try external dev UI server first, otherwise serve built dist via local static server
     let devReachable = false;
@@ -304,16 +521,32 @@ async function createWindow() {
         await mainWindow.loadURL(localDistUrl);
     }
 }
-electron_1.app.whenReady().then(async () => {
-    pushLog("INFO", `Electron Kiosk Agent started (OS: ${process.platform})`);
-    await resolveInitialServerUrl();
-    await printerService.getInstalledPrinters();
-    const initialTelemetry = await printerService.getPrinterTelemetry();
-    pushLog(initialTelemetry.connection === "ONLINE" ? "SUCCESS" : "WARNING", `Windows Printer: ${initialTelemetry.printerName} — ${initialTelemetry.connection} (${initialTelemetry.printerState})`);
-    await createWindow();
-    await pushHeartbeatNow();
-    startLiveTelemetryWatcher();
-});
+const singleInstanceLock = electron_1.app.requestSingleInstanceLock();
+if (!singleInstanceLock) {
+    electron_1.app.quit();
+}
+else {
+    electron_1.app.on("second-instance", () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized())
+                mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+        }
+    });
+    electron_1.app.whenReady().then(async () => {
+        pushLog("INFO", `Electron Kiosk Agent started (OS: ${process.platform})`);
+        await resolveInitialServerUrl();
+        await printerService.getInstalledPrinters();
+        const initialTelemetry = await printerService.getPrinterTelemetry();
+        pushLog(initialTelemetry.connection === "ONLINE" ? "SUCCESS" : "WARNING", `Windows Printer: ${initialTelemetry.printerName} — ${initialTelemetry.connection} (${initialTelemetry.printerState})`);
+        await createWindow();
+        startKeepOnTopWatchdog();
+        startWifiWatchdog();
+        await pushHeartbeatNow();
+        startLiveTelemetryWatcher();
+    });
+}
 // Verify OTP (never consume OTP when hardware is blocked: no paper, paper jam, disconnected, error)
 electron_1.ipcMain.handle("kiosk:verify-otp", async (_, otp) => {
     try {
@@ -594,11 +827,206 @@ electron_1.ipcMain.handle("kiosk:get-config", () => {
         isElectron: true,
     };
 });
+// Kiosk Lockdown & Fullscreen Controls
+electron_1.ipcMain.handle("kiosk:get-lockdown-state", () => {
+    return { ...lockdownState };
+});
+electron_1.ipcMain.handle("kiosk:set-lockdown-state", (_, patch) => {
+    const { persist = true, ...rest } = patch || {};
+    lockdownState = {
+        ...lockdownState,
+        ...rest,
+    };
+    if (persist) {
+        const cfg = loadLocalConfig();
+        cfg.lockdown = { ...lockdownState };
+        saveLocalConfig(cfg);
+    }
+    applyLockdownToWindow();
+    pushLog("INFO", `Lockdown updated: Kiosk=${lockdownState.kioskMode}, Fullscreen=${lockdownState.fullscreen}, OnTop=${lockdownState.alwaysOnTop}, ShortcutsBlocked=${lockdownState.blockShortcuts}`);
+    return { success: true, state: { ...lockdownState } };
+});
+// Triggered by Master Password + 1: exits fullscreen AND temporarily disables always-on-top
+electron_1.ipcMain.handle("kiosk:exit-kiosk-mode", () => {
+    lockdownState = {
+        ...lockdownState,
+        kioskMode: false,
+        fullscreen: false,
+        alwaysOnTop: false,
+        blockShortcuts: false,
+    };
+    applyLockdownToWindow();
+    pushLog("WARNING", "Master+1 exit triggered: Fullscreen & Always-on-Top disabled (re-locks on next reboot).");
+    return { success: true, state: { ...lockdownState } };
+});
+electron_1.ipcMain.handle("kiosk:quit-app", () => {
+    allowAppQuit = true;
+    try {
+        electron_1.globalShortcut.unregisterAll();
+    }
+    catch { }
+    pushLog("WARNING", "Staff initiated clean exit to Windows.");
+    electron_1.app.quit();
+    return { success: true };
+});
+// Wi-Fi Auto-Connect & Watchdog IPC
+electron_1.ipcMain.handle("kiosk:get-wifi-status", async () => {
+    const status = await (0, wifiService_1.getWifiStatus)();
+    return {
+        ...status,
+        autoConnectEnabled: wifiAutoConnect.enabled,
+        configuredSsid: wifiAutoConnect.ssid,
+    };
+});
+electron_1.ipcMain.handle("kiosk:save-wifi-config", async (_, payload) => {
+    const enabled = Boolean(payload?.enabled);
+    const ssid = String(payload?.ssid || "").trim();
+    const password = payload?.password ? String(payload.password) : "";
+    if (ssid && (password || enabled)) {
+        const profileRes = await (0, wifiService_1.saveAutoConnectWifiProfile)(ssid, password || undefined);
+        if (!profileRes.success && password) {
+            return { success: false, error: profileRes.error };
+        }
+        if (!profileRes.success && !password) {
+            pushLog("WARNING", `Wi-Fi profile warning for "${ssid}": ${profileRes.error}`);
+        }
+    }
+    wifiAutoConnect = { enabled, ssid };
+    const cfg = loadLocalConfig();
+    cfg.wifiAutoConnect = { ...wifiAutoConnect };
+    saveLocalConfig(cfg);
+    pushLog("SUCCESS", `Wi-Fi Auto-Connect ${enabled ? "ENABLED" : "DISABLED"} (SSID: "${ssid || "none"}")`);
+    if (enabled && ssid) {
+        await (0, wifiService_1.connectToWifi)(ssid);
+    }
+    const status = await (0, wifiService_1.getWifiStatus)();
+    return {
+        success: true,
+        wifi: {
+            ...status,
+            autoConnectEnabled: wifiAutoConnect.enabled,
+            configuredSsid: wifiAutoConnect.ssid,
+        },
+    };
+});
+electron_1.ipcMain.handle("kiosk:connect-wifi-now", async (_, ssidOverride) => {
+    const target = (ssidOverride || wifiAutoConnect.ssid || "").trim();
+    const res = await (0, wifiService_1.connectToWifi)(target);
+    const status = await (0, wifiService_1.getWifiStatus)();
+    return {
+        ...res,
+        wifi: {
+            ...status,
+            autoConnectEnabled: wifiAutoConnect.enabled,
+            configuredSsid: wifiAutoConnect.ssid,
+        },
+    };
+});
+// Auto-detect Kiosk EXE Path & Setup Script Downloads
+function detectKioskExePath() {
+    if (electron_1.app.isPackaged) {
+        return process.execPath;
+    }
+    const candidates = [
+        path_1.default.resolve(__dirname, "../release/win-unpacked/PrintmartKiosk.exe"),
+        path_1.default.resolve(process.cwd(), "release/win-unpacked/PrintmartKiosk.exe"),
+        path_1.default.resolve(process.cwd(), "apps/kiosk/release/win-unpacked/PrintmartKiosk.exe"),
+        path_1.default.resolve(__dirname, "../release/win-unpacked/PrintMart Kiosk.exe"),
+    ];
+    for (const c of candidates) {
+        if (fs_1.default.existsSync(c))
+            return c;
+    }
+    return process.execPath;
+}
+electron_1.ipcMain.handle("kiosk:get-setup-script-defaults", async () => {
+    let username = "";
+    try {
+        username = os_1.default.userInfo().username || process.env.USERNAME || "";
+    }
+    catch {
+        username = process.env.USERNAME || "";
+    }
+    const wifi = await (0, wifiService_1.getWifiStatus)().catch(() => ({ ssid: "", connected: false }));
+    return {
+        exePath: detectKioskExePath(),
+        username,
+        isPackaged: electron_1.app.isPackaged,
+        downloadsDir: electron_1.app.getPath("downloads"),
+        wifiSsid: wifiAutoConnect.ssid || wifi.ssid || "",
+    };
+});
+electron_1.ipcMain.handle("kiosk:download-setup-script", async (_, opts) => {
+    try {
+        let username = opts?.username || "";
+        if (!username) {
+            try {
+                username = os_1.default.userInfo().username || process.env.USERNAME || "";
+            }
+            catch {
+                username = process.env.USERNAME || "";
+            }
+        }
+        const exePath = (opts?.exePath || "").trim() || detectKioskExePath();
+        const content = (0, setupScriptGenerator_1.generateSetupKioskPs1)({
+            exePath,
+            username,
+            includeWifi: opts?.includeWifi !== false,
+            wifiSsid: opts?.wifiSsid ?? wifiAutoConnect.ssid,
+            wifiPassword: opts?.wifiPassword || "",
+            includeAutoStart: opts?.includeAutoStart !== false,
+            includeUpdates: opts?.includeUpdates !== false,
+            includeNotifications: opts?.includeNotifications !== false,
+            includeBackgroundApps: opts?.includeBackgroundApps !== false,
+            includePower: opts?.includePower !== false,
+        });
+        const outDir = electron_1.app.getPath("downloads");
+        const filePath = path_1.default.join(outDir, "setup-kiosk-windows.ps1");
+        fs_1.default.writeFileSync(filePath, content, "utf8");
+        pushLog("SUCCESS", `Generated setup script saved to ${filePath}`);
+        return { success: true, filePath, filename: "setup-kiosk-windows.ps1" };
+    }
+    catch (err) {
+        return { success: false, error: err?.message || "Failed to write setup-kiosk-windows.ps1" };
+    }
+});
+electron_1.ipcMain.handle("kiosk:download-restore-script", async () => {
+    try {
+        const content = (0, setupScriptGenerator_1.generateRestoreWindowsPs1)();
+        const outDir = electron_1.app.getPath("downloads");
+        const filePath = path_1.default.join(outDir, "restore-windows.ps1");
+        fs_1.default.writeFileSync(filePath, content, "utf8");
+        pushLog("SUCCESS", `Restore script saved to ${filePath}`);
+        return { success: true, filePath, filename: "restore-windows.ps1" };
+    }
+    catch (err) {
+        return { success: false, error: err?.message || "Failed to write restore-windows.ps1" };
+    }
+});
+electron_1.ipcMain.handle("kiosk:reveal-file", (_, filePath) => {
+    if (filePath && fs_1.default.existsSync(filePath)) {
+        electron_1.shell.showItemInFolder(filePath);
+        return { success: true };
+    }
+    return { success: false };
+});
 electron_1.app.on("window-all-closed", () => {
     if (bgPollTimer) {
         clearTimeout(bgPollTimer);
         bgPollTimer = null;
     }
+    if (keepOnTopTimer) {
+        clearInterval(keepOnTopTimer);
+        keepOnTopTimer = null;
+    }
+    if (wifiWatchdogTimer) {
+        clearInterval(wifiWatchdogTimer);
+        wifiWatchdogTimer = null;
+    }
+    try {
+        electron_1.globalShortcut.unregisterAll();
+    }
+    catch { }
     if (staticServer) {
         try {
             staticServer.close();

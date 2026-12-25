@@ -992,7 +992,7 @@ electron_1.ipcMain.handle("kiosk:download-setup-script", async (_, opts) => {
 });
 electron_1.ipcMain.handle("kiosk:download-restore-script", async () => {
     try {
-        const content = (0, setupScriptGenerator_1.generateRestoreWindowsPs1)();
+        const content = (0, setupScriptGenerator_1.generateRestoreWindowsPs1)(wifiAutoConnect.ssid || "");
         const outDir = electron_1.app.getPath("downloads");
         const filePath = path_1.default.join(outDir, "restore-windows.ps1");
         fs_1.default.writeFileSync(filePath, content, "utf8");

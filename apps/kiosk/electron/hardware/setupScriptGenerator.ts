@@ -200,44 +200,100 @@ export function generateSetupKioskPs1(opts: SetupScriptOptions): string {
   return "\uFEFF" + lines.join("\r\n");
 }
 
-export function generateRestoreWindowsPs1(): string {
-  return [
+export function generateRestoreWindowsPs1(wifiSsid?: string): string {
+  const cleanSsid = String(wifiSsid || "").trim();
+  const lines: string[] = [
     "#Requires -RunAsAdministrator",
     "<#",
     ".SYNOPSIS",
-    "  Reverts changes made by setup-kiosk-windows.ps1 back to normal Windows defaults.",
+    "  PrintMart Kiosk - Complete Windows Restore Script",
+    "  Reverts EVERY change made by setup-kiosk-windows.ps1 back to normal Windows defaults.",
     "#>",
     "",
     '$ErrorActionPreference = "Continue"',
     'Write-Host ""',
-    'Write-Host "Restoring Windows settings from PrintMart Kiosk lockdown..." -ForegroundColor Yellow',
+    'Write-Host "=====================================================" -ForegroundColor Yellow',
+    'Write-Host "   PrintMart Kiosk - Restoring Windows to Normal" -ForegroundColor Yellow',
+    'Write-Host "=====================================================" -ForegroundColor Yellow',
+    'Write-Host ""',
     "",
+    "function Set-RegVal {",
+    '    param([string]$Path, [string]$Name, $Value, [string]$Type = "DWord")',
+    "    if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }",
+    "    New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType $Type -Force | Out-Null",
+    "}",
+    "",
+    "# 1. Remove Task Scheduler auto-start task",
     'Unregister-ScheduledTask -TaskName "PrintMartKioskAutoStart" -Confirm:$false -ErrorAction SilentlyContinue',
     'Write-Host "[OK] Removed Task Scheduler task: PrintMartKioskAutoStart" -ForegroundColor Green',
     "",
+    "# 2. Restore Wi-Fi adapter power management (and optional auto-connect toggle)",
+    'Get-NetAdapter -Physical | Where-Object { $_.InterfaceDescription -match "Wi-Fi|Wireless|802\\.11" } | ForEach-Object {',
+    "    Enable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue",
+    '    Write-Host "[OK] Restored power management on Wi-Fi adapter: $($_.Name)" -ForegroundColor Green',
+    "}",
+  ];
+
+  if (cleanSsid) {
+    lines.push(
+      `$wifiSsid = ${psSingleQuote(cleanSsid)}`,
+      '# Keep profile saved, but set to manual only if you want (commented out by default so internet stays working):',
+      '# netsh wlan set profileparameter name="$wifiSsid" connectionmode=manual | Out-Host',
+      'Write-Host "[INFO] Wi-Fi profile \'$wifiSsid\' kept intact so internet stays connected." -ForegroundColor Cyan'
+    );
+  }
+
+  lines.push(
+    "",
+    "# 3. Re-enable Windows Update defaults",
     '$wuPath = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU"',
     'Remove-ItemProperty -Path $wuPath -Name "NoAutoUpdate","AUOptions","NoAutoRebootWithLoggedOnUsers" -ErrorAction SilentlyContinue',
     'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate" -Name "SetDisableUXWUAccess" -ErrorAction SilentlyContinue',
+    'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings" -Name "FlightSettingsMaxPauseDays" -ErrorAction SilentlyContinue',
     'Write-Host "[OK] Restored Windows Update policy defaults." -ForegroundColor Green',
     "",
-    'New-ItemProperty -Path "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PushNotifications" -Name "ToastEnabled" -Value 1 -PropertyType DWord -Force | Out-Null',
+    "# 4. Re-enable Toast Notifications, Sounds, Tips, Welcome Screen & AutoPlay",
+    'Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PushNotifications" "ToastEnabled" 1',
     'Remove-ItemProperty -Path "HKCU:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CurrentVersion\\PushNotifications" -Name "NoToastApplicationNotification" -ErrorAction SilentlyContinue',
-    'New-ItemProperty -Path "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings" -Name "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND" -Value 1 -PropertyType DWord -Force | Out-Null',
-    'New-ItemProperty -Path "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers" -Name "DisableAutoplay" -Value 0 -PropertyType DWord -Force | Out-Null',
-    'Write-Host "[OK] Restored notifications and AutoPlay." -ForegroundColor Green',
+    'Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings" "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND" 1',
+    'Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager" "SubscribedContent-310093Enabled" 1',
+    'Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager" "SubscribedContent-338389Enabled" 1',
+    'Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager" "SoftLandingEnabled" 1',
+    'Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement" "ScoobeSystemSettingEnabled" 1',
+    'Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers" "DisableAutoplay" 0',
+    'Write-Host "[OK] Restored notifications, sounds, tips, welcome screen, and AutoPlay." -ForegroundColor Green',
     "",
-    'New-ItemProperty -Path "HKCU:\\Control Panel\\Accessibility\\StickyKeys" -Name "Flags" -Value "510" -PropertyType String -Force | Out-Null',
-    'New-ItemProperty -Path "HKCU:\\Control Panel\\Accessibility\\Keyboard Response" -Name "Flags" -Value "126" -PropertyType String -Force | Out-Null',
-    'New-ItemProperty -Path "HKCU:\\Control Panel\\Accessibility\\ToggleKeys" -Name "Flags" -Value "62" -PropertyType String -Force | Out-Null',
+    "# 5. Restore Sticky Keys, Filter Keys, and Toggle Keys defaults",
+    'Set-RegVal "HKCU:\\Control Panel\\Accessibility\\StickyKeys" "Flags" "510" "String"',
+    'Set-RegVal "HKCU:\\Control Panel\\Accessibility\\Keyboard Response" "Flags" "126" "String"',
+    'Set-RegVal "HKCU:\\Control Panel\\Accessibility\\ToggleKeys" "Flags" "62" "String"',
+    'Write-Host "[OK] Restored accessibility key popup defaults." -ForegroundColor Green',
     "",
+    "# 6. Restore Edge defaults & OneDrive auto-start (if installed)",
     'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge" -Name "StartupBoostEnabled","BackgroundModeEnabled" -ErrorAction SilentlyContinue',
+    '$oneDriveExe = Join-Path $env:LOCALAPPDATA "Microsoft\\OneDrive\\OneDrive.exe"',
+    "if (Test-Path $oneDriveExe) {",
+    '    Set-RegVal "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run" "OneDrive" "`"$oneDriveExe`" /background" "String"',
+    '    Write-Host "[OK] Restored OneDrive auto-start." -ForegroundColor Green',
+    "}",
+    'Write-Host "[OK] Restored Microsoft Edge policy defaults." -ForegroundColor Green',
     "",
+    "# 7. Restore Sleep, Hibernate, Monitor Timeout & Screen Saver",
     "powercfg /change standby-timeout-ac 30 | Out-Null",
+    "powercfg /change standby-timeout-dc 15 | Out-Null",
     "powercfg /change monitor-timeout-ac 15 | Out-Null",
+    "powercfg /change monitor-timeout-dc 10 | Out-Null",
+    "powercfg /change hibernate-timeout-ac 180 | Out-Null",
     "powercfg /hibernate on | Out-Null",
+    'Set-RegVal "HKCU:\\Control Panel\\Desktop" "ScreenSaveActive" "1" "String"',
+    'Write-Host "[OK] Restored power, sleep, hibernate, and screen saver settings." -ForegroundColor Green',
     "",
-    'Write-Host "[OK] Windows settings restored. Reboot recommended." -ForegroundColor Green',
+    'Write-Host ""',
+    'Write-Host "Restore Complete! Please restart Windows to apply all defaults." -ForegroundColor Green',
+    'Write-Host ""',
     'Read-Host "Press Enter to close this window"',
-    "",
-  ].join("\r\n");
+    ""
+  );
+
+  return "\uFEFF" + lines.join("\r\n");
 }

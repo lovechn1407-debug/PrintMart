@@ -1127,7 +1127,7 @@ ipcMain.handle("kiosk:download-setup-script", async (_, opts: Partial<SetupScrip
 
 ipcMain.handle("kiosk:download-restore-script", async () => {
   try {
-    const content = generateRestoreWindowsPs1();
+    const content = generateRestoreWindowsPs1(wifiAutoConnect.ssid || "");
     const outDir = app.getPath("downloads");
     const filePath = path.join(outDir, "restore-windows.ps1");
     fs.writeFileSync(filePath, content, "utf8");

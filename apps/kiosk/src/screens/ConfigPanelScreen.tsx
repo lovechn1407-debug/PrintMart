@@ -611,7 +611,7 @@ export function ConfigPanelScreen({
           isOpen: true,
           type: "success",
           title: "Setup Script Downloaded!",
-          message: `Saved to: ${res.filePath}\n\nRight-click the file → Run with PowerShell (as Administrator) on the kiosk PC. No CMD prompts will be asked!`,
+          message: `Saved to: ${res.filePath}\n\nRight-click the file → Run with PowerShell on the kiosk PC. It will automatically ask for Administrator (Yes/No) with zero CMD prompts!`,
         });
       }
     } finally {
@@ -631,7 +631,7 @@ export function ConfigPanelScreen({
           isOpen: true,
           type: "success",
           title: "Restore Script Downloaded!",
-          message: `Saved to: ${res.filePath}\n\nRun as Administrator anytime to undo all kiosk Windows changes.`,
+          message: `Saved to: ${res.filePath}\n\nRight-click → Run with PowerShell anytime to undo all kiosk Windows changes (asks for Administrator automatically).`,
         });
       } else {
         setModalNotice({
@@ -2044,7 +2044,7 @@ export function ConfigPanelScreen({
 
               <p className="text-[11px] text-neutral-500 leading-relaxed">
                 After downloading, right-click <strong>setup-kiosk-windows.ps1</strong> on the kiosk PC →{" "}
-                <strong>Run with PowerShell (as Administrator)</strong>. (Windows Defender &amp; Task Manager stay enabled.)
+                <strong>Run with PowerShell</strong> (it automatically prompts for Administrator Yes/No). Windows Defender &amp; Task Manager stay enabled.
               </p>
             </div>
           </div>

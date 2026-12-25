@@ -1,4 +1,3 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
   PrintMart Kiosk Balanced Windows Setup Script
@@ -8,6 +7,19 @@
   - Disables Sleep / Hibernate / Display turn-off
   - Keeps Windows Defender & Task Manager enabled for maintenance
 #>
+
+# Auto-elevate to Administrator (triggers Windows UAC Yes/No prompt)
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator
+)
+if (-not $isAdmin) {
+    Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", "`"$PSCommandPath`""
+    )
+    exit
+}
 
 $ErrorActionPreference = "Continue"
 Write-Host ""

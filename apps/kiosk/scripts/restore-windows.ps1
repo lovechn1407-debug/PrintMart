@@ -1,9 +1,21 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
   PrintMart Kiosk - Complete Windows Restore Script
   Reverts EVERY change made by setup-kiosk-windows.ps1 back to normal Windows defaults.
 #>
+
+# Auto-elevate to Administrator (triggers Windows UAC Yes/No prompt)
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator
+)
+if (-not $isAdmin) {
+    Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", "`"$PSCommandPath`""
+    )
+    exit
+}
 
 $ErrorActionPreference = "Continue"
 Write-Host ""
